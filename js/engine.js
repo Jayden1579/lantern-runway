@@ -1,76 +1,137 @@
-// 게임 규칙 엔진. 화면·네트워크와 무관한 순수 함수만 둔다.
+// 등불 활주로 규칙 엔진. 화면·네트워크와 무관한 순수 함수만 둔다.
 // 주사위 눈은 각자 폰에만 있고, 여기에는 "놓은" 주사위만 들어온다.
 // 문장은 만들지 않는다. { k: 문구 키, p: 값 } 만 돌려주고, 각 폰이 자기 언어로 바꾼다 (i18n.js).
-import { ROUNDS, levelById } from './levels.js';
+import { ROUNDS, ALTITUDES, ABILITIES, levelById, abilityValid } from './levels.js';
 
-export { ROUNDS };
+export { ROUNDS, ALTITUDES, ABILITIES };
 export const DICE = 4;
 export const MAX_COFFEE = 3;
-export const MAX_HITS = 3;
-export const TILT_LIMIT = 3;
-export const LAND_TILT = 1;
+export const MAX_REROLLS = 3;
+export const SPIN_LIMIT = 3; // |tilt| >= 3 이면 X칸에 닿아 스핀(즉시 패배)
 export const SEATS = ['cap', 'cop'];
 export const other = (seat) => (seat === 'cap' ? 'cop' : 'cap');
 
-// 라운드마다 비워지는 칸 / 한 번 놓으면 착륙까지 남는 칸
-export const ROUND_SLOTS = ['yoke', 'thr', 'beam', 'cup', 'pedal'];
-export const MANDATORY = ['yoke', 'thr'];
+export const MANDATORY = ['axis', 'eng'];
+export const COFFEE_SLOTS = ['cup0', 'cup1', 'cup2'];
+export const RADIO_CAP = ['radCap'];
+export const RADIO_COP = ['radCop0', 'radCop1'];
+
 export const GEAR = [
-  { key: 'gear0', need: { k: 'needOdd' }, ok: (v) => v % 2 === 1 },
-  { key: 'gear1', need: { k: 'needMin', p: { n: 4 } }, ok: (v) => v >= 4 },
-  { key: 'gear2', need: { k: 'needEven' }, ok: (v) => v % 2 === 0 },
+  { key: 'gear0', label: '1/2', vals: [1, 2] },
+  { key: 'gear1', label: '3/4', vals: [3, 4] },
+  { key: 'gear2', label: '5/6', vals: [5, 6] },
 ];
 
+export const FLAPS = [
+  { key: 'flap0', label: '1/2', vals: [1, 2] },
+  { key: 'flap1', label: '2/3', vals: [2, 3] },
+  { key: 'flap2', label: '4/5', vals: [4, 5] },
+  { key: 'flap3', label: '5/6', vals: [5, 6] },
+];
+
+export const BRAKES = [
+  { key: 'brk0', label: '2', vals: [2] },
+  { key: 'brk1', label: '4', vals: [4] },
+  { key: 'brk2', label: '6', vals: [6] },
+];
+
+const BRAKE_LIMITS = [0, 2, 4, 6];
+
 const clone = (o) => JSON.parse(JSON.stringify(o));
-const emptySlots = () => Object.fromEntries(ROUND_SLOTS.map((k) => [k, { cap: 0, cop: 0 }]));
+
+function emptySlots() {
+  return {
+    axis: { cap: 0, cop: 0 },
+    eng: { cap: 0, cop: 0 },
+    radCap: 0,
+    radCop0: 0,
+    radCop1: 0,
+    cup0: { seat: '', v: 0 },
+    cup1: { seat: '', v: 0 },
+    cup2: { seat: '', v: 0 },
+    fuel: { seat: '', v: 0 },
+    gear: [0, 0, 0],
+    flaps: [0, 0, 0, 0],
+    brakes: [0, 0, 0],
+  };
+}
 
 export function newRoom(pid, now = 0) {
   return {
-    v: 1, at: now, rev: 0, phase: 'lobby', level: 'solseom', game: 0,
+    v: 2, at: now, rev: 0, phase: 'lobby', level: 'yul', ability: 'none', game: 0,
     seats: { cap: pid, cop: '' },
   };
 }
 
 export function startGame(state) {
   const lv = levelById(state.level);
+  const ab = abilityValid(state.ability);
   return {
-    v: 1, at: state.at, rev: state.rev, level: state.level, seats: state.seats,
+    v: 2, at: state.at, rev: state.rev, level: lv.id, ability: ab, seats: state.seats,
     game: state.game + 1,
     phase: 'brief', round: 1, turn: 'cap',
     ready: { cap: false, cop: false },
+    rerollDone: { cap: false, cop: false },
     used: { cap: [], cop: [] },
     slots: emptySlots(),
-    gear: [0, 0, 0], flaps: [], pedal: { cap: 0, cop: 0 },
-    tilt: 0, pos: 0, hits: 0, trail: [0],
-    clouds: lv.clouds.map(([c, hp]) => ({ c, hp })),
-    coffee: lv.coffee, feathers: lv.feathers,
-    speed: 0, ev: [], evn: 0, result: null,
+    gearOn: [false, false, false],
+    flapsOn: [false, false, false, false],
+    brakesOn: [false, false, false],
+    tilt: 0, pos: 0,
+    approach: [...lv.planes],
+    coffee: lv.coffee,
+    rerolls: 0,
+    fuel: lv.fuel,
+    adaptUsed: { cap: false, cop: false },
+    foresightReady: false,
+    lastSpeed: 0,
+    ev: [], evn: 0, result: null,
   };
 }
 
 // ── 조회용 도우미 ─────────────────────────────────────────────
-export const altitude = (s) => ROUNDS + 1 - s.round;
-export const altitudeAt = (round) => ROUNDS + 1 - round;
+export const altitude = (s) => ALTITUDES[Math.min(ROUNDS - 1, Math.max(0, s.round - 1))];
+export const altitudeAt = (round) => ALTITUDES[Math.min(ROUNDS - 1, Math.max(0, round - 1))];
 export const starter = (round) => (round % 2 === 1 ? 'cap' : 'cop');
-export const deployed = (s) => s.gear.filter(Boolean).length + s.flaps.length;
-export const drag = (s) => Math.floor(deployed(s) / 2);
-export const brake = (s) => Math.min(s.pedal.cap, s.pedal.cop);
-export const windOf = (s, round = s.round) => levelById(s.level).wind[round - 1] || 0;
-export const nextCloud = (s) => s.clouds.find((c) => c.hp > 0 && c.c > s.pos) || null;
-export const leftCount = (s, seat) => DICE - s.used[seat].length;
-export const cellsFor = (speed) => (speed <= 4 ? 1 : speed <= 7 ? 2 : 3);
-export const runway = (s) => {
-  const lv = levelById(s.level);
-  return { from: lv.dist - lv.window + 1, to: lv.dist };
-};
+export const airportPos = (s) => s.approach.length - 1;
+export const planesLeft = (s) => s.approach.reduce((a, b) => a + b, 0);
+export const isFinalRound = (s) => s.round === ROUNDS;
+export const hasFuel = (s) => levelById(s.level).fuel > 0;
 
-// 커피 비용: ±1마다 1잔, 뒤집기(7에서 뺀 눈)는 2잔. 더 싼 쪽으로 계산한다.
-export function coffeeCost(from, v) {
-  return Math.min(Math.abs(v - from), 2 + Math.abs(v - (7 - from)));
+// 공기역학 마커: 파란 마커(기본 4~5 사이 -> <=4 정지), 주황 마커(기본 8~9 사이 -> <=8 1칸, >=9 2칸)
+export const gearCount = (s) => s.gearOn.filter(Boolean).length;
+export const flapCount = (s) => s.flapsOn.filter(Boolean).length;
+export const brakeCount = (s) => s.brakesOn.filter(Boolean).length;
+export const blueThreshold = (s) => 4 + gearCount(s);
+export const orangeThreshold = (s) => 8 + flapCount(s);
+export const brakeLimit = (s) => BRAKE_LIMITS[brakeCount(s)];
+export const advanceFor = (s, sum) => (sum <= blueThreshold(s) ? 0 : sum <= orangeThreshold(s) ? 1 : 2);
+
+export const windOf = (s, round = s.round) => levelById(s.level).wind[round - 1] || 0;
+export const leftCount = (s, seat) => DICE - s.used[seat].length;
+export const nextFlapIdx = (s) => s.flapsOn.indexOf(false);
+export const nextBrakeIdx = (s) => s.brakesOn.indexOf(false);
+
+// 커피 비용: 1개당 ±1 (1↔6 순환 불가). 적응 능력으로 뒤집기 사용 시 effectiveFrom = 7 - from.
+export function coffeeCost(from, v, flip = false) {
+  const base = flip ? 7 - from : from;
+  return Math.abs(v - base);
 }
 
 export function missing(s, seat) {
   return MANDATORY.filter((k) => !s.slots[k][seat]);
+}
+
+export function slotsFor(seat, s = null) {
+  const list = ['axis', 'eng'];
+  if (seat === 'cap') {
+    list.push(...RADIO_CAP, ...GEAR.map((g) => g.key), ...BRAKES.map((b) => b.key));
+  } else {
+    list.push(...RADIO_COP, ...FLAPS.map((f) => f.key));
+  }
+  list.push(...COFFEE_SLOTS);
+  if (!s || hasFuel(s)) list.push('fuel');
+  return list;
 }
 
 // 놓을 수 없으면 이유({ k, p }), 놓을 수 있으면 null
@@ -81,45 +142,67 @@ export function whyNot(s, seat, slot, v) {
   if (!MANDATORY.includes(slot) && after < need.length) {
     return { k: 'whyMust', p: { slots: need } };
   }
-  if (ROUND_SLOTS.includes(slot)) {
+  if (slot === 'axis' || slot === 'eng') {
     return s.slots[slot][seat] ? { k: 'whyUsed' } : null;
   }
-  if (slot === 'flap') {
-    if (seat !== 'cop') return { k: 'whyFlapSeat' };
-    if (s.flaps.length >= 3) return { k: 'whyFlapDone' };
-    const prev = s.flaps.length ? s.flaps[s.flaps.length - 1] : 1;
-    return v >= prev ? null : { k: 'whyNeed', p: { need: { k: 'needMin', p: { n: prev } } } };
+  if (slot === 'radCap') {
+    if (seat !== 'cap') return { k: 'whyCapOnly' };
+    return s.slots.radCap ? { k: 'whyUsed' } : null;
+  }
+  if (slot === 'radCop0' || slot === 'radCop1') {
+    if (seat !== 'cop') return { k: 'whyCopOnly' };
+    return s.slots[slot] ? { k: 'whyUsed' } : null;
+  }
+  if (COFFEE_SLOTS.includes(slot)) {
+    return s.slots[slot].v ? { k: 'whyUsed' } : null;
+  }
+  if (slot === 'fuel') {
+    if (!hasFuel(s)) return { k: 'whyPhase' };
+    return s.slots.fuel.v ? { k: 'whyUsed' } : null;
   }
   const gi = GEAR.findIndex((g) => g.key === slot);
   if (gi >= 0) {
     if (seat !== 'cap') return { k: 'whyGearSeat' };
-    if (s.gear[gi]) return { k: 'whyGearDone' };
-    return GEAR[gi].ok(v) ? null : { k: 'whyNeed', p: { need: GEAR[gi].need } };
+    if (s.gearOn[gi]) return { k: 'whyGearDone' };
+    return GEAR[gi].vals.includes(v) ? null : { k: 'whyNeed', p: { need: GEAR[gi].label } };
+  }
+  const fi = FLAPS.findIndex((f) => f.key === slot);
+  if (fi >= 0) {
+    if (seat !== 'cop') return { k: 'whyFlapSeat' };
+    if (s.flapsOn[fi]) return { k: 'whyFlapDone' };
+    if (fi !== nextFlapIdx(s)) return { k: 'whyFlapOrder' };
+    return FLAPS[fi].vals.includes(v) ? null : { k: 'whyNeed', p: { need: FLAPS[fi].label } };
+  }
+  const bi = BRAKES.findIndex((b) => b.key === slot);
+  if (bi >= 0) {
+    if (seat !== 'cap') return { k: 'whyBrakeSeat' };
+    if (s.brakesOn[bi]) return { k: 'whyBrakeDone' };
+    if (bi !== nextBrakeIdx(s)) return { k: 'whyBrakeOrder' };
+    return BRAKES[bi].vals.includes(v) ? null : { k: 'whyNeed', p: { need: BRAKES[bi].label } };
   }
   return { k: 'whyPhase' };
 }
 
-export function slotsFor(seat) {
-  return [...ROUND_SLOTS, ...(seat === 'cap' ? GEAR.map((g) => g.key) : ['flap'])];
-}
-
-// ── 착륙 판정 ────────────────────────────────────────────────
+// ── 최종 승리 조건 4가지 (연료 시나리오는 연료도 표시) ─────────
 export function checklist(s) {
-  const rw = runway(s);
-  return [
-    { key: 'pos', ok: s.pos >= rw.from && s.pos <= rw.to },
-    { key: 'gear', ok: s.gear.every(Boolean), now: `${s.gear.filter(Boolean).length}/3` },
-    { key: 'flap', ok: s.flaps.length === 3, now: `${s.flaps.length}/3` },
-    { key: 'tilt', ok: Math.abs(s.tilt) <= LAND_TILT, tilt: s.tilt },
-    { key: 'speed', ok: s.round === ROUNDS && s.speed <= brake(s), now: `${s.speed} / ${brake(s)}` },
+  const list = [
+    { key: 'planes', ok: planesLeft(s) === 0, now: `${planesLeft(s)}` },
+    { key: 'gear', ok: s.gearOn.every(Boolean), now: `${gearCount(s)}/3` },
+    { key: 'flaps', ok: s.flapsOn.every(Boolean), now: `${flapCount(s)}/4` },
+    { key: 'axis', ok: s.tilt === 0, tilt: s.tilt },
+    { key: 'speed', ok: isFinalRound(s) && s.lastSpeed > 0 && s.lastSpeed <= brakeLimit(s), now: `${s.lastSpeed || '–'} / ${brakeLimit(s)}` },
   ];
+  if (hasFuel(s)) {
+    list.push({ key: 'fuel', ok: s.fuel > 0, now: `${Math.max(0, s.fuel)}` });
+  }
+  return list;
 }
 
 function stars(s) {
   let n = 1;
-  if (s.hits === 0) n++;
-  if (s.tilt === 0) n++;
-  return n;
+  if (brakeCount(s) === 3 || s.coffee >= 1) n++;
+  if (s.rerolls >= 1 || (brakeCount(s) === 3 && s.coffee >= 1)) n++;
+  return Math.min(3, n);
 }
 
 // ── 상태 변경 (내부) ─────────────────────────────────────────
@@ -130,87 +213,133 @@ function lose(s, why) {
   say(s, why, {}, 'bad');
 }
 
-function peakHit(s, col, alt) {
-  return levelById(s.level).peaks.some(([c, h]) => c === col && alt <= h);
-}
-
-function fly(s, cells) {
-  const lv = levelById(s.level);
-  const alt = altitude(s);
-  for (let i = 0; i < cells; i++) {
+function advance(s, steps) {
+  const ap = airportPos(s);
+  for (let i = 0; i < steps; i++) {
     s.pos += 1;
-    s.trail.push(s.pos);
-    if (s.pos > lv.dist) return lose(s, 'endOver');
-    if (peakHit(s, s.pos, alt)) return lose(s, 'endPeakFly');
-    const cloud = s.clouds.find((c) => c.c === s.pos && c.hp > 0);
-    if (cloud) {
-      cloud.hp = 0;
-      s.hits += 1;
-      say(s, 'evHit', { n: s.hits, of: MAX_HITS }, 'bad');
-      if (s.hits >= MAX_HITS) return lose(s, 'endHits');
-    }
+    if (s.pos > ap) return lose(s, 'endOver');
+    if (s.approach[s.pos] > 0) return lose(s, 'endCollide');
   }
 }
 
 function resolve(s, seat, slot, v) {
-  if (slot === 'yoke') {
-    const { cap, cop } = s.slots.yoke;
+  if (slot === 'axis') {
+    const { cap, cop } = s.slots.axis;
     if (!cap || !cop) return;
     const wind = windOf(s);
     s.tilt += cop - cap + wind;
-    say(s, 'evTilt', { tilt: s.tilt }, Math.abs(s.tilt) >= TILT_LIMIT ? 'warn' : '');
-    if (Math.abs(s.tilt) > TILT_LIMIT) lose(s, 'endTilt');
-  } else if (slot === 'thr') {
-    const { cap, cop } = s.slots.thr;
-    if (!cap || !cop) return;
-    s.speed = cap + cop - drag(s);
-    if (s.round === ROUNDS) {
-      say(s, 'evLandSpeed', { speed: s.speed });
-    } else {
-      const cells = cellsFor(s.speed);
-      say(s, 'evFly', { speed: s.speed, cells });
-      fly(s, cells);
+    say(s, 'evAxis', { tilt: s.tilt }, Math.abs(s.tilt) >= SPIN_LIMIT - 1 ? 'warn' : '');
+    if (cap === cop && s.ability === 'steering' && s.coffee < MAX_COFFEE) {
+      s.coffee += 1;
+      say(s, 'evAbilityCoffee', { n: s.coffee }, 'good');
     }
-  } else if (slot === 'beam') {
-    const c = nextCloud(s);
-    if (!c) { say(s, 'evNoCloud'); return; }
-    c.hp = Math.max(0, c.hp - v);
-    say(s, c.hp ? 'evCloud' : 'evCleared', { hp: c.hp }, c.hp ? '' : 'good');
-  } else if (slot === 'cup') {
-    s.coffee = Math.min(MAX_COFFEE, s.coffee + 1);
-    say(s, 'evCoffee', { n: s.coffee });
-  } else if (slot === 'pedal') {
-    s.pedal[seat] = Math.max(s.pedal[seat], v);
-    say(s, 'evBrake', { n: brake(s) });
-  } else if (slot === 'flap') {
-    s.flaps.push(v);
-    say(s, 'evFlap', { n: s.flaps.length, drag: drag(s) });
-  } else {
-    const gi = GEAR.findIndex((g) => g.key === slot);
-    s.gear[gi] = v;
-    say(s, 'evGear', { slot, drag: drag(s) });
+    if (Math.abs(s.tilt) >= SPIN_LIMIT) lose(s, 'endSpin');
+    return;
+  }
+  if (slot === 'eng') {
+    const { cap, cop } = s.slots.eng;
+    if (!cap || !cop) return;
+    const sum = cap + cop;
+    s.lastSpeed = sum;
+    if (cap === cop && s.ability === 'mastery' && s.rerolls < MAX_REROLLS) {
+      s.rerolls += 1;
+      say(s, 'evAbilityReroll', { n: s.rerolls }, 'good');
+    }
+    if (isFinalRound(s)) {
+      const ok = sum <= brakeLimit(s);
+      say(s, 'evLandSpeed', { speed: sum, brake: brakeLimit(s) }, ok ? 'good' : 'warn');
+    } else {
+      const steps = advanceFor(s, sum);
+      say(s, 'evAdvance', { speed: sum, steps });
+      if (steps > 0) advance(s, steps);
+    }
+    return;
+  }
+  if (slot === 'radCap' || slot === 'radCop0' || slot === 'radCop1') {
+    const idx = s.pos + (v - 1);
+    if (idx >= 0 && idx < s.approach.length && s.approach[idx] > 0) {
+      s.approach[idx] -= 1;
+      say(s, 'evRadioHit', { step: v, left: s.approach[idx] }, 'good');
+    } else {
+      say(s, 'evRadioMiss', { step: v });
+    }
+    return;
+  }
+  if (COFFEE_SLOTS.includes(slot)) {
+    if (s.coffee < MAX_COFFEE) {
+      s.coffee += 1;
+      say(s, 'evCoffee', { n: s.coffee }, 'good');
+    } else {
+      say(s, 'evCoffeeFull');
+    }
+    return;
+  }
+  if (slot === 'fuel') {
+    say(s, 'evFuelSlot', { v }, 'good');
+    return;
+  }
+  const gi = GEAR.findIndex((g) => g.key === slot);
+  if (gi >= 0) {
+    s.gearOn[gi] = true;
+    s.slots.gear[gi] = v;
+    say(s, 'evGear', { label: GEAR[gi].label, blue: blueThreshold(s) }, 'good');
+    return;
+  }
+  const fi = FLAPS.findIndex((f) => f.key === slot);
+  if (fi >= 0) {
+    s.flapsOn[fi] = true;
+    s.slots.flaps[fi] = v;
+    say(s, 'evFlap', { label: FLAPS[fi].label, orange: orangeThreshold(s) }, 'good');
+    return;
+  }
+  const bi = BRAKES.findIndex((b) => b.key === slot);
+  if (bi >= 0) {
+    s.brakesOn[bi] = true;
+    s.slots.brakes[bi] = v;
+    say(s, 'evBrake', { label: BRAKES[bi].label, brake: brakeLimit(s) }, 'good');
   }
 }
 
 function endRound(s) {
-  if (s.round === ROUNDS) {
+  // 연료 모듈 처리
+  if (hasFuel(s)) {
+    const burn = s.slots.fuel.v || 6;
+    s.fuel = Math.max(0, s.fuel - burn);
+    say(s, 'evFuelBurn', { burn, left: s.fuel }, s.fuel <= 6 ? 'warn' : '');
+    if (s.fuel <= 0) return lose(s, 'endFuel');
+  }
+
+  // 마지막 라운드(7라운드, 고도 0) 종료 시 최종 승리 조건 4가지 검사
+  if (isFinalRound(s)) {
+    if (s.pos < airportPos(s)) return lose(s, 'endShort');
     const bad = checklist(s).filter((c) => !c.ok);
     if (!bad.length) {
       s.phase = 'result';
       s.result = { win: true, stars: stars(s) };
       return;
     }
-    const why = { pos: 'endShort', gear: 'endGear', flap: 'endFlap', tilt: 'endLean', speed: 'endFast' };
+    const why = {
+      planes: 'endTraffic',
+      gear: 'endGear',
+      flaps: 'endFlaps',
+      axis: 'endTilt',
+      speed: 'endFast',
+      fuel: 'endFuel',
+    };
     return lose(s, why[bad[0].key]);
   }
-  if (s.round === ROUNDS - 1 && s.pos < runway(s).from) {
+
+  // 고도 1000(6라운드) → 0(7라운드) 하강 시 공항에 도착하지 못했으면 불시착
+  if (s.round === ROUNDS - 1 && s.pos < airportPos(s)) {
     return lose(s, 'endShort');
   }
+
   s.round += 1;
-  if (peakHit(s, s.pos, altitude(s))) return lose(s, 'endPeakSink');
   s.phase = 'brief';
   s.ready = { cap: false, cop: false };
   s.turn = starter(s.round);
+  s.foresightReady = false;
+  s.lastSpeed = 0;
 }
 
 // ── 액션 적용. 규칙에 어긋나면 null ──────────────────────────
@@ -220,7 +349,7 @@ export function apply(state, a) {
   const done = () => { s.rev += 1; if (a.now) s.at = a.now; return s; };
 
   switch (a.t) {
-    case 'sit': { // 빈자리에 앉기 (force: 자리를 비운 기기 대신 이어받기)
+    case 'sit': {
       if (!SEATS.includes(a.seat)) return null;
       if (s.seats[a.seat] === a.pid) return null;
       if (s.seats[a.seat] && !a.force) return null;
@@ -236,6 +365,10 @@ export function apply(state, a) {
       if (s.phase !== 'lobby') return null;
       s.level = levelById(a.id).id;
       return done();
+    case 'ability':
+      if (s.phase !== 'lobby') return null;
+      s.ability = abilityValid(a.id);
+      return done();
     case 'start':
       if (s.phase !== 'lobby' && s.phase !== 'result') return null;
       if (!s.seats.cap || !s.seats.cop) return null;
@@ -243,40 +376,80 @@ export function apply(state, a) {
       return done();
     case 'lobby':
       if (s.phase === 'lobby') return null;
-      s = { v: 1, at: s.at, rev: s.rev, phase: 'lobby', level: s.level, game: s.game, seats: s.seats };
+      s = {
+        v: 2, at: s.at, rev: s.rev, phase: 'lobby',
+        level: s.level, ability: abilityValid(s.ability), game: s.game, seats: s.seats,
+      };
       return done();
     case 'ready': {
       if (s.phase !== 'brief' || s.ready[a.seat] !== false) return null;
       if (a.round !== s.round) return null;
       s.ready[a.seat] = true;
       if (s.ready.cap && s.ready.cop) {
+        const lv = levelById(s.level);
         s.phase = 'play';
         s.slots = emptySlots();
         s.used = { cap: [], cop: [] };
         s.ev = [];
+        s.evn += 1;
+        if (lv.rerolls.includes(s.round)) {
+          s.rerolls = Math.min(MAX_REROLLS, s.rerolls + 1);
+          say(s, 'evGainReroll', { n: s.rerolls }, 'good');
+        }
+        s.foresightReady = s.ability === 'foresight';
       }
       return done();
     }
-    case 'feather': {
-      if (s.phase !== 'play' || s.turn !== a.seat || s.feathers < 1) return null;
-      if (leftCount(s, a.seat) < 1) return null;
-      s.feathers -= 1;
+    case 'rerollStart': {
+      if (s.phase !== 'play' || s.rerolls < 1) return null;
+      if (!SEATS.includes(a.seat)) return null;
+      if (leftCount(s, 'cap') + leftCount(s, 'cop') === 0) return null;
+      s.rerolls -= 1;
+      s.phase = 'reroll';
+      s.rerollDone = {
+        cap: leftCount(s, 'cap') === 0,
+        cop: leftCount(s, 'cop') === 0,
+      };
       s.ev = []; s.evn += 1;
-      say(s, 'evFeather', { seat: a.seat });
+      say(s, 'evRerollStart', { seat: a.seat });
+      return done();
+    }
+    case 'rerollDone': {
+      if (s.phase !== 'reroll' || !SEATS.includes(a.seat) || s.rerollDone[a.seat]) return null;
+      const count = Number.isInteger(a.count) && a.count >= 0 && a.count <= leftCount(s, a.seat) ? a.count : 0;
+      s.rerollDone[a.seat] = true;
+      s.ev = []; s.evn += 1;
+      say(s, 'evRerollPick', { seat: a.seat, n: count });
+      if (s.rerollDone.cap && s.rerollDone.cop) {
+        s.phase = 'play';
+      }
+      return done();
+    }
+    case 'foresight': {
+      if (s.phase !== 'play' || !s.foresightReady || s.turn !== a.seat) return null;
+      if (s.used.cap.length + s.used.cop.length > 0) return null;
+      s.foresightReady = false;
+      s.ev = []; s.evn += 1;
+      say(s, 'evForesight', { seat: a.seat });
       return done();
     }
     case 'place': {
-      const { seat, slot, v, from, die } = a;
+      const { seat, slot, v, from, die, flip = false } = a;
       if (s.phase !== 'play' || s.turn !== seat) return null;
       if (![v, from].every((n) => Number.isInteger(n) && n >= 1 && n <= 6)) return null;
       if (!Number.isInteger(die) || die < 0 || die >= DICE || s.used[seat].includes(die)) return null;
-      if (!slotsFor(seat).includes(slot) || whyNot(s, seat, slot, v)) return null;
-      const cost = coffeeCost(from, v);
+      if (!slotsFor(seat, s).includes(slot) || whyNot(s, seat, slot, v)) return null;
+      if (flip && (s.ability !== 'adaptation' || s.adaptUsed[seat])) return null;
+      const cost = coffeeCost(from, v, flip);
       if (cost > s.coffee) return null;
       s.coffee -= cost;
+      if (flip) s.adaptUsed[seat] = true;
+      s.foresightReady = false;
       s.used[seat].push(die);
       s.ev = []; s.evn += 1;
-      if (ROUND_SLOTS.includes(slot)) s.slots[slot][seat] = v;
+      if (slot === 'axis' || slot === 'eng') s.slots[slot][seat] = v;
+      else if (slot === 'radCap' || slot === 'radCop0' || slot === 'radCop1') s.slots[slot] = v;
+      else if (COFFEE_SLOTS.includes(slot) || slot === 'fuel') s.slots[slot] = { seat, v };
       s.last = { seat, slot, v };
       resolve(s, seat, slot, v);
       if (s.phase === 'play') {
@@ -293,30 +466,45 @@ export function apply(state, a) {
 // 확정 전에 보여 줄 한 줄 설명 ({ k, p })
 export function preview(s, seat, slot, v) {
   const mate = other(seat);
-  if (slot === 'yoke') {
-    const o = s.slots.yoke[mate];
-    if (!o) return { k: 'pvYokeWait', p: { seat: mate } };
+  if (slot === 'axis') {
+    const o = s.slots.axis[mate];
+    if (!o) return { k: 'pvAxisWait', p: { seat: mate } };
     const tilt = s.tilt + (seat === 'cop' ? v - o : o - v) + windOf(s);
-    return { k: 'pvYoke', p: { tilt, crash: Math.abs(tilt) > TILT_LIMIT } };
+    return { k: 'pvAxis', p: { tilt, crash: Math.abs(tilt) >= SPIN_LIMIT } };
   }
-  if (slot === 'thr') {
-    const o = s.slots.thr[mate];
-    if (!o) return { k: 'pvThrWait', p: { seat: mate } };
-    const speed = o + v - drag(s);
-    if (s.round === ROUNDS) return { k: 'pvLand', p: { speed, brake: brake(s) } };
-    const cells = cellsFor(speed);
-    return { k: 'pvThr', p: { speed, cells, over: s.pos + cells > runway(s).to } };
+  if (slot === 'eng') {
+    const o = s.slots.eng[mate];
+    if (!o) return { k: 'pvEngWait', p: { seat: mate } };
+    const speed = o + v;
+    if (isFinalRound(s)) return { k: 'pvLand', p: { speed, brake: brakeLimit(s), ok: speed <= brakeLimit(s) } };
+    const steps = advanceFor(s, speed);
+    const ap = airportPos(s);
+    let hit = false;
+    let over = false;
+    for (let i = 1; i <= steps; i++) {
+      if (s.pos + i > ap) { over = true; break; }
+      if (s.approach[s.pos + i] > 0) { hit = true; break; }
+    }
+    return { k: 'pvEng', p: { speed, steps, over, hit } };
   }
-  if (slot === 'beam') {
-    const c = nextCloud(s);
-    if (!c) return { k: 'pvNoCloud' };
-    return c.hp > v ? { k: 'pvBeam', p: { from: c.hp, to: c.hp - v } } : { k: 'pvBeamClear' };
+  if (slot === 'radCap' || slot === 'radCop0' || slot === 'radCop1') {
+    const idx = s.pos + (v - 1);
+    if (idx < s.approach.length && s.approach[idx] > 0) {
+      return { k: 'pvRadioHit', p: { step: v, left: s.approach[idx] - 1 } };
+    }
+    return { k: 'pvRadioMiss', p: { step: v } };
   }
-  if (slot === 'cup') return s.coffee >= MAX_COFFEE ? { k: 'pvCupFull' } : { k: 'pvCup', p: { n: s.coffee + 1 } };
-  if (slot === 'pedal') {
-    return { k: 'pvPedal', p: { from: brake(s), to: Math.min(Math.max(s.pedal[seat], v), s.pedal[mate]) } };
+  if (COFFEE_SLOTS.includes(slot)) {
+    return s.coffee >= MAX_COFFEE ? { k: 'pvCupFull' } : { k: 'pvCup', p: { n: s.coffee + 1 } };
   }
-  const next = Math.floor((deployed(s) + 1) / 2);
-  if (slot === 'flap') return s.flaps.length < 2 ? { k: 'pvFlap', p: { v, drag: next } } : { k: 'pvFlapLast', p: { drag: next } };
-  return { k: 'pvGear', p: { slot, drag: next } };
+  if (slot === 'fuel') {
+    return { k: 'pvFuel', p: { v, left: Math.max(0, s.fuel - v) } };
+  }
+  const gi = GEAR.findIndex((g) => g.key === slot);
+  if (gi >= 0) return { k: 'pvGear', p: { label: GEAR[gi].label, blue: blueThreshold(s) + 1 } };
+  const fi = FLAPS.findIndex((f) => f.key === slot);
+  if (fi >= 0) return { k: 'pvFlap', p: { label: FLAPS[fi].label, orange: orangeThreshold(s) + 1 } };
+  const bi = BRAKES.findIndex((b) => b.key === slot);
+  if (bi >= 0) return { k: 'pvBrake', p: { label: BRAKES[bi].label, brake: BRAKE_LIMITS[brakeCount(s) + 1] } };
+  return { k: 'whyPhase' };
 }

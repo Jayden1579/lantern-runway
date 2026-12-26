@@ -1,30 +1,36 @@
 import {
-  apply, newRoom, whyNot, preview, coffeeCost, missing, leftCount, altitude, drag, brake, windOf,
-  nextCloud, runway, checklist, cellsFor, other,
-  GEAR, ROUND_SLOTS, ROUNDS, DICE, MAX_COFFEE, MAX_HITS,
+  apply, newRoom, whyNot, preview, coffeeCost, missing, leftCount, altitude,
+  brakeCount, windOf, checklist, other, hasFuel, nextFlapIdx, nextBrakeIdx,
+  GEAR, FLAPS, BRAKES, COFFEE_SLOTS, ROUNDS, DICE, MAX_COFFEE, ABILITIES,
 } from './engine.js';
 import { LEVELS, levelById } from './levels.js';
-import { botMove, rollDice } from './bot.js';
+import { botMove, botRerollIndices, rollDice } from './bot.js';
 import { net, online, CODE_RE } from './net.js';
-import { DICT, t, msg, seatName, slotName, levelName, levelSub, LANGS, getLang, setLang, guessLang } from './i18n.js';
-import { die, stamp, mapBackground, mapX, mapY, MAP, planeSide, dial, icon } from './art.js';
+import {
+  DICT, t, msg, seatName, slotName, levelName, levelSub, abilityName, abilitySub,
+  LANGS, getLang, setLang, guessLang,
+} from './i18n.js';
+import {
+  die, rollingDie3D, toggleSwitch, coffeeCupWell, coffeePlateBg, icon, horizonDial,
+  horizonSpeedDial, brakeArc, approachStripFull, altitudeStripFull, airportCard,
+} from './art.js';
 
 const $ = (q, el = document) => el.querySelector(q);
 const app = $('#app');
 const sheet = $('#sheet');
 const params = new URLSearchParams(location.search);
 
-// ── 이 폰에만 저장하는 것들 ──────────────────────────────────
-const NS = `lr${params.get('dev') || ''}-`; // ?dev=2 : 한 PC에서 두 사람 흉내 (개발용)
+// ── 로컬 저장소 (내 주사위는 서버로 보내지 않는다) ───────────
+const NS = `sr${params.get('dev') || ''}-`;
 const store = {
   get(k, d = null) { try { return JSON.parse(localStorage.getItem(NS + k)) ?? d; } catch { return d; } },
-  set(k, v) { try { localStorage.setItem(NS + k, JSON.stringify(v)); } catch { /* 저장 불가 모드 */ } },
-  del(k) { try { localStorage.removeItem(NS + k); } catch { /* 무시 */ } },
+  set(k, v) { try { localStorage.setItem(NS + k, JSON.stringify(v)); } catch { /* ignore */ } },
+  del(k) { try { localStorage.removeItem(NS + k); } catch { /* ignore */ } },
 };
 const me = store.get('pid') || Array.from(crypto.getRandomValues(new Uint8Array(10)), (b) => 'abcdefghijkmnpqrstuvwxyz23456789'[b % 32]).join('');
 store.set('pid', me);
 
-// ── 언어 (폰마다 따로) ───────────────────────────────────────
+// ── 언어 설정 ────────────────────────────────────────────────
 const JA_FONT = 'https://fonts.googleapis.com/css2?family=Dela+Gothic+One&family=IBM+Plex+Sans+JP:wght@400;600&display=swap';
 function useLang(l) {
   setLang(l);
@@ -42,40 +48,53 @@ function useLang(l) {
 useLang(store.get('lang') || guessLang(navigator.languages));
 const langBar = () => `<div class="langs" role="group" aria-label="${t('language')}">${LANGS.map(([id, name]) => `<button data-act="lang" data-id="${id}" lang="${id}" aria-pressed="${id === getLang()}">${name}</button>`).join('')}</div>`;
 
-let room = null; // { code, solo, conn }
-let S = null; // 공유 상태
+let room = null;
+let S = null;
 let seat = null;
 let presence = null;
 let connected = true;
-let sel = null; // { i: 주사위 번호, v: 조절한 눈 }
-let target = null; // 놓으려고 고른 칸
-let picking = null; // 깃털로 다시 굴릴 주사위 번호 집합
+let sel = null; // { i, v, flip }
+let picking = null; // Set<number> for reroll
+let pickingForesight = false;
+let rollingMask = null; // Set<number> indices currently playing 3D roll animation
+let rollTimer = 0;
+let drag = null; // active pointer drag state
 let busy = false;
 let resultShown = '';
 let botTimer = 0;
 
-// ── 내 주사위 (서버로 보내지 않는다) ─────────────────────────
+// ── 비공개 주사위 관리 ───────────────────────────────────────
 const handId = () => `${room.code}-${S.game}-${S.round}`;
+const rand = () => crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32;
 function hand(who = seat) {
   const h = store.get(`hand-${who}`);
   if (h && h.id === handId()) return h.dice;
-  const dice = rollDice(DICE, () => crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32);
+  const dice = rollDice(DICE, rand);
   store.set(`hand-${who}`, { id: handId(), dice });
   return dice;
 }
 function reroll(who, idx) {
+  if (!idx.length) return;
   const dice = [...hand(who)];
-  const fresh = rollDice(idx.length, () => crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32);
+  const fresh = rollDice(idx.length, rand);
   idx.forEach((i, k) => { dice[i] = fresh[k]; });
   store.set(`hand-${who}`, { id: handId(), dice });
 }
+function triggerRollAnim(indices) {
+  clearTimeout(rollTimer);
+  rollingMask = new Set(indices);
+  rollTimer = setTimeout(() => {
+    rollingMask = null;
+    paint();
+  }, 1150);
+}
 
-// ── 공용 ─────────────────────────────────────────────────────
+// ── 공용 UI 도우미 ───────────────────────────────────────────
 let toastTimer;
 function toast(text) {
   const el = $('#toast');
   el.textContent = text; el.classList.add('on');
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('on'), 2600);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('on'), 2500);
 }
 function openSheet(html, cls = '') { sheet.className = cls; sheet.innerHTML = `<div class="sheet-in">${html}</div>`; sheet.hidden = false; sheet.scrollTop = 0; }
 function closeSheet() { sheet.hidden = true; sheet.innerHTML = ''; }
@@ -83,7 +102,7 @@ function closeSheet() { sheet.hidden = true; sheet.innerHTML = ''; }
 let lock = null;
 async function keepAwake() {
   if (!('wakeLock' in navigator) || document.visibilityState !== 'visible' || !room) return;
-  try { lock = lock && !lock.released ? lock : await navigator.wakeLock.request('screen'); } catch { /* 저전력 모드 등 */ }
+  try { lock = lock && !lock.released ? lock : await navigator.wakeLock.request('screen'); } catch { /* ignore */ }
 }
 document.addEventListener('visibilitychange', keepAwake);
 
@@ -108,7 +127,7 @@ async function send(action) {
   } finally { busy = false; paint(); }
 }
 
-// ── 홈 ───────────────────────────────────────────────────────
+// ── 홈 화면 ──────────────────────────────────────────────────
 function home() {
   delete app.dataset.full;
   const best = store.get('stars', {});
@@ -118,12 +137,11 @@ function home() {
   app.className = 'home';
   app.innerHTML = `${langBar()}
     <header class="cover">
-      <svg viewBox="0 0 360 170" aria-hidden="true">
-        <g class="stars">${[[30, 26], [78, 60], [120, 20], [196, 44], [258, 18], [318, 52], [300, 92], [48, 100]].map(([x, y], i) => `<circle cx="${x}" cy="${y}" r="${i % 3 ? 1.2 : 1.9}"/>`).join('')}</g>
-        <path d="M0 150h360v20H0z" class="ground"/>
-        ${[70, 143, 216, 289].map((x, i) => `<g class="lampset" style="--i:${i}"><circle cx="${x}" cy="138" r="30" class="glow"/><path d="M${x} 150v-9" class="post"/><circle cx="${x}" cy="138" r="5" class="lamp"/></g>`).join('')}
-        <g transform="translate(150 78) rotate(9) scale(2.4)">${planeSide}</g>
-      </svg>
+      <div class="cover-art">
+        <div class="cover-side">${die(3, 'cap')}<span class="cover-tag">${seatName('cap')}</span></div>
+        ${horizonDial(0)}
+        <div class="cover-side">${die(4, 'cop')}<span class="cover-tag">${seatName('cop')}</span></div>
+      </div>
       <h1>${t('title')}</h1>
       <p>${t('tagline')}</p>
     </header>
@@ -142,7 +160,7 @@ function home() {
     <p class="album">${count ? t('album', { n: count, of: LEVELS.length }) : t('albumEmpty')}</p>`;
 }
 
-// ── 방 들어가기 / 나가기 ─────────────────────────────────────
+// ── 방 입장 / 퇴장 / 솔로 ────────────────────────────────────
 async function enter(code, forceSeat) {
   if (!CODE_RE.test(code)) { toast(t('badCode')); return; }
   app.className = 'wait'; app.innerHTML = `<p>${t('connecting', { code })}</p><button class="btn ghost" data-act="leave">${t('cancel')}</button>`;
@@ -154,7 +172,7 @@ async function enter(code, forceSeat) {
     const conn = await net.open(code, me, {
       state: (s) => {
         if (!alive()) return;
-        if (!s) { if (first) { toast(t('noRoom')); leave(); } return; }
+        if (!s || s.v !== 2) { if (first) { toast(t('noRoom')); leave(); } return; }
         if (first) { first = false; S = s; setTimeout(() => alive() && takeSeat(forceSeat)); return; }
         onState(s);
       },
@@ -193,10 +211,10 @@ function fullRoom() {
 }
 
 function leave() {
-  clearTimeout(botTimer);
+  clearTimeout(botTimer); clearTimeout(rollTimer); clearDrag();
   room?.conn?.close();
-  room = null; S = null; seat = null; presence = null; sel = null; target = null; picking = null; connected = true; busy = false;
-  resultShown = '';
+  room = null; S = null; seat = null; presence = null; sel = null; picking = null; pickingForesight = false; rollingMask = null;
+  connected = true; busy = false; resultShown = '';
   lock?.release?.(); lock = null;
   const u = new URL(location.href); u.searchParams.delete('room'); history.replaceState(null, '', u);
   closeSheet(); home();
@@ -205,8 +223,8 @@ function leave() {
 function startSolo() {
   room = { code: 'SOLO', solo: true };
   const saved = store.get('solo');
-  let s = saved || newRoom(me, Date.now());
-  if (!saved) s = apply(s, { t: 'sit', seat: 'cop', pid: 'bot' });
+  let s = saved && saved.v === 2 ? saved : newRoom(me, Date.now());
+  if (!s.seats.cop) s = apply(s, { t: 'sit', seat: 'cop', pid: 'bot' });
   presence = null; connected = true;
   keepAwake();
   onState(s);
@@ -217,13 +235,21 @@ function botStep() {
   if (!room?.solo || !S) return;
   const b = other(seat);
   if (S.phase === 'brief' && !S.ready[b]) {
-    botTimer = setTimeout(() => send({ t: 'ready', seat: b, round: S.round }), 350);
+    botTimer = setTimeout(() => send({ t: 'ready', seat: b, round: S.round }), 300);
+  } else if (S.phase === 'reroll' && !S.rerollDone[b]) {
+    botTimer = setTimeout(() => {
+      const dice = hand(b).map((v, i) => ({ v, die: i })).filter((d) => !S.used[b].includes(d.die));
+      const idx = botRerollIndices(S, b, dice);
+      reroll(b, idx);
+      send({ t: 'rerollDone', seat: b, count: idx.length });
+    }, 500);
   } else if (S.phase === 'play' && S.turn === b) {
+    const delay = rollingMask ? 1300 : 850;
     botTimer = setTimeout(() => {
       const dice = hand(b).map((v, i) => ({ v, die: i })).filter((d) => !S.used[b].includes(d.die));
       const m = botMove(S, b, dice);
       if (m) send(m);
-    }, 1100);
+    }, delay);
   }
 }
 
@@ -233,10 +259,22 @@ function onState(s) {
   S = s;
   seat = ['cap', 'cop'].find((k) => s.seats[k] === me) || null;
   if (!seat) { if (room.conn || room.solo) fullRoom(); return; }
+  clearDrag();
+  // 전략 회의 -> 주사위 굴리기 완료 진입 시 3D 주사위 굴림 효과 발동
+  if (prev && prev.phase === 'brief' && s.phase === 'play') {
+    hand(); // 새 주사위 생성
+    triggerRollAnim([0, 1, 2, 3]);
+  }
   if (!prev || prev.turn !== s.turn || prev.phase !== s.phase || prev.round !== s.round) {
-    if (s.phase === 'play' && s.turn === seat && navigator.vibrate) navigator.vibrate(35);
-    target = null; picking = null;
-    if (s.phase !== 'play' || (prev && prev.round !== s.round)) sel = null;
+    if (s.phase === 'play' && s.turn === seat && navigator.vibrate) navigator.vibrate(25);
+    pickingForesight = false;
+    if (s.phase === 'reroll') {
+      picking = s.rerollDone[seat] ? null : new Set();
+      sel = null;
+    } else {
+      picking = null;
+      if (s.phase !== 'play' || (prev && prev.round !== s.round)) sel = null;
+    }
   }
   if (sel && s.phase === 'play' && s.used[seat].includes(sel.i)) sel = null;
   if (s.phase !== 'result' && resultShown) { resultShown = ''; closeSheet(); }
@@ -249,7 +287,7 @@ function onState(s) {
       store.set('stars', best);
     }
     const g = s.game;
-    setTimeout(() => { if (S?.phase === 'result' && S.game === g) showResult(); }, 1300);
+    setTimeout(() => { if (S?.phase === 'result' && S.game === g) showResult(); }, 1050);
   }
   botStep();
 }
@@ -266,6 +304,7 @@ function lobby() {
   const mate = S.seats[other(seat)];
   const best = store.get('stars', {});
   const lv = levelById(S.level);
+  const ab = S.ability || 'none';
   app.className = 'lobby';
   let qr = '';
   if (!room.solo && !mate) {
@@ -287,164 +326,353 @@ function lobby() {
       }).join(`<button class="swap" data-act="swap" aria-label="${t('swap')}" ${mate ? '' : 'disabled'}>⇄</button>`)}
     </section>
     <h3>${t('dest')}</h3>
-    <div class="stamps">${LEVELS.map((l) => `<button data-act="level" data-id="${l.id}" aria-pressed="${l.id === S.level}">${stamp(l, best[l.id])}</button>`).join('')}</div>
-    <p class="lvsub"><b>${levelName(lv.id)}</b> ${levelSub(lv.id)}<br><span class="dim">${t('lvInfo', { lv })}</span></p>
+    <div class="acards">${LEVELS.map((l) => `<button data-act="level" data-id="${l.id}" aria-pressed="${l.id === S.level}">${airportCard(l, best[l.id])}</button>`).join('')}</div>
+    <p class="lvsub"><b>${lv.code} ${levelName(lv.id)}</b> · ${levelSub(lv.id)}<br><span class="dim">${t('lvInfo', { lv })}</span></p>
+    <div class="ab-row">
+      <h3>${t('abilityTitle')}</h3>
+      <div class="ab-chips">${ABILITIES.map((id) => `<button data-act="ability" data-id="${id}" aria-pressed="${id === ab}">${abilityName(id)}</button>`).join('')}</div>
+      <p class="ab-desc">${abilitySub(ab)}</p>
+    </div>
     <button class="btn main wide" data-act="start" ${mate ? '' : 'disabled'}>${t(mate ? 'start' : 'startWait')}</button>`;
 }
 
+// ── 계기판 슬롯 렌더링 ───────────────────────────────────────
+function renderSlot({ key, owner, val, dieSeat, content, done = false, locked = false, must = false }) {
+  const play = S.phase === 'play';
+  const myTurn = play && S.turn === seat;
+  const activeV = drag ? drag.v : sel?.v;
+  const can = myTurn && activeV && !whyNot(S, seat, key, activeV);
+  const isLast = !!(val && S.last && S.last.slot === key && (owner === 'both' || S.last.seat === owner));
+  const lastSeat = isLast ? S.last.seat : '';
+  const cls = [
+    'slot', owner,
+    done ? 'done' : '',
+    locked ? 'locked' : '',
+    can ? 'can' : '',
+    must ? 'must' : '',
+    isLast ? `last-placed neon-${lastSeat}` : '',
+  ].filter(Boolean).join(' ');
+  const inner = val ? die(val, dieSeat || owner) : content;
+  return `<button class="${cls}" data-act="slot" data-slot="${key}" data-owner="${owner}" aria-label="${slotName(key)} ${val || (done ? t('done') : locked ? t('locked') : t('empty'))}">${inner}</button>`;
+}
+
 // ── 게임 화면 ────────────────────────────────────────────────
-const pips = (n, max, cls) => `<span class="count ${cls}">${'<i class="on"></i>'.repeat(n)}${'<i></i>'.repeat(Math.max(0, max - n))}</span>`;
-
-function skeleton() {
-  app.className = 'game';
-  app.innerHTML = `
-    <header class="top">
-      <button class="link" data-act="menu" aria-label="${t('menu')}">☰</button>
-      <span id="round"></span><span id="res"></span>
-    </header>
-    <section class="sky">
-      <svg viewBox="0 0 ${MAP.w} ${MAP.h}" id="map" role="img" aria-label="${t('map')}"><g id="mapbg"></g><g id="plane">${planeSide}</g></svg>
-      <p id="ticker" aria-live="polite"></p>
-    </section>
-    <section class="deck" id="deck">
-      <div class="row head"><b class="cap" id="hcap"></b><span id="phase"></span><b class="cop" id="hcop"></b></div>
-      <div class="row tall">${slotBtn('yoke', 'cap')}<div class="mid">${dial()}<small id="m-yoke"></small></div>${slotBtn('yoke', 'cop')}</div>
-      ${['thr', 'pedal', 'beam', 'cup'].map((k) => `<div class="row">${slotBtn(k, 'cap')}<div class="mid" id="m-${k}"></div>${slotBtn(k, 'cop')}</div>`).join('')}
-      <div class="row gears"><div class="set cap">${GEAR.map((g) => slotBtn(g.key, 'cap')).join('')}</div><div class="set cop">${[0, 1, 2].map((i) => slotBtn(`flap${i}`, 'cop')).join('')}</div></div>
-    </section>
-    <section class="tray" id="tray"></section>`;
-}
-const slotBtn = (k, who) => `<button class="slot ${who}" data-act="slot" data-slot="${k}" data-seat="${who}"></button>`;
-
-function slotView(k, who) {
-  if (k.startsWith('flap')) {
-    const i = Number(k[4]);
-    const v = S.flaps[i];
-    const need = i === S.flaps.length ? (i ? t('needMin', { n: S.flaps[i - 1] }) : t('needAny')) : t('locked');
-    return { v, key: 'flap', cap: t('flapN', { n: i + 1 }), need, open: i === S.flaps.length };
-  }
-  const gi = GEAR.findIndex((g) => g.key === k);
-  if (gi >= 0) return { v: S.gear[gi], key: k, cap: slotName(k), need: msg(GEAR[gi].need), open: !S.gear[gi] };
-  return { v: S.slots[k][who], key: k, cap: slotName(k), need: '', open: !S.slots[k][who] };
-}
-
 function game() {
-  if (!app.classList.contains('game')) skeleton();
+  const lv = levelById(S.level);
   const play = S.phase === 'play';
   const mine = play && S.turn === seat;
   const mate = other(seat);
   const over = S.phase === 'result';
+  const isReroll = S.phase === 'reroll';
 
-  // 위 막대
-  $('#round').innerHTML = `<b>${levelName(S.level)}</b> ${t('roundOf', { r: S.round, of: ROUNDS })}`;
-  $('#res').innerHTML = `<span title="${t('hull')}">${icon.hull}${MAX_HITS - S.hits}</span><span title="${t('coffee')}">${icon.cup}${S.coffee}</span><span title="${t('feather')}">${icon.feather}${S.feathers}</span>`;
+  const radioHighlight = play && mine && sel ? sel.v : 0;
 
-  // 지도
-  $('#mapbg').innerHTML = mapBackground(S);
-  const landed = over && S.result.win;
-  const y = landed ? MAP.ground - 6 : mapY(altitude(S));
-  const lost = over && !S.result.win;
-  $('#plane').style.transform = `translate(${mapX(S, Math.min(S.pos, levelById(S.level).dist + 0.4))}px, ${y}px) rotate(${lost ? 24 : landed ? 0 : 5}deg)`;
-  $('#plane').classList.toggle('lost', lost);
-  const lastBy = S.last && S.ev.length ? `<b class="${S.last.seat}">${seatName(S.last.seat)} ${slotName(S.last.slot)} ${S.last.v}</b> ` : '';
-  const isFeather = S.ev[0]?.k === 'evFeather';
-  $('#ticker').innerHTML = !connected ? `<span class="bad">${t('offline')}</span>`
+  let pillCls = 'turn-pill';
+  let pillTxt = '';
+  if (S.phase === 'brief') { pillCls += ' talk'; pillTxt = t('talk'); }
+  else if (isReroll) { pillCls += ' reroll'; pillTxt = t('rerollPhase'); }
+  else if (play) { pillCls += ` ${S.turn}`; pillTxt = S.turn === seat ? t('myTurnPill') : t('mateTurnPill', { seat: S.turn }); }
+
+  const lastBy = S.last && S.ev.length && !['evRerollStart', 'evRerollPick', 'evGainReroll', 'evForesight'].includes(S.ev[0]?.k)
+    ? `<b class="${S.last.seat}">${seatName(S.last.seat)} ${slotName(S.last.slot)} ${S.last.v}</b> · ` : '';
+  const tickerHtml = !connected ? `<span class="bad">${t('offline')}</span>`
     : !room.solo && presence && !presence[S.seats[mate]] ? `<span class="warn">${t('mateOffline')}</span>`
-      : S.ev.length ? `${isFeather ? '' : lastBy}${S.ev.map((e) => `<span class="${e.tone}">${msg(e)}</span>`).join(' · ')}` : '';
+      : S.ev.length ? `${lastBy}${S.ev.map((e) => `<span class="${e.tone}">${msg(e)}</span>`).join(' · ')}`
+        : `${lv.code} ${levelName(lv.id)} · ${t('tilt', { tilt: S.tilt })}${windOf(S) ? ` · ${t('windBadge', { w: windOf(S) })}` : ''}`;
 
-  // 조종석
-  for (const k of ['cap', 'cop']) {
-    $(`#h${k}`).innerHTML = `${k === seat ? t('mine', { seat: k }) : seatName(k)}${play ? pips(leftCount(S, k), DICE, k) : ''}`;
-    $(`#h${k}`).classList.toggle('turn', play && S.turn === k);
-  }
-  $('#phase').textContent = play ? t('quiet') : over ? '' : t('talk');
-  app.classList.toggle('talk', S.phase === 'brief');
-  $('#tilt').style.transform = `rotate(${Math.max(-5, Math.min(5, S.tilt)) * 14}deg)`;
-  $('#tilt').classList.toggle('edge', Math.abs(S.tilt) >= 3);
+  const fuelHtml = hasFuel(S) ? `<div class="fuel-strip">
+    <span class="fuel-lbl"><b>⛽ ${t('fuelLabel')}</b></span>
+    <div class="fuel-meter">
+      <div class="fuel-lbl"><span>${S.fuel}/${lv.fuel}</span><span>${t('fuelBurnHint', { v: S.slots.fuel.v })}</span></div>
+      <div class="fuel-bar"><div class="fuel-fill" style="width:${Math.max(0, Math.min(100, (S.fuel / lv.fuel) * 100))}%"></div></div>
+    </div>
+    ${renderSlot({ key: 'fuel', owner: 'both', val: S.slots.fuel.v, dieSeat: S.slots.fuel.seat, content: `${icon.fuel}<span class="slot-lbl">-6</span>` })}
+  </div>` : '';
 
-  const w = windOf(S);
-  $('#m-yoke').innerHTML = `${t('tilt', { tilt: S.tilt })} · ${t('wind', { w })}`;
-  const d = drag(S);
-  if (S.round === ROUNDS) {
-    $('#m-thr').innerHTML = `<b>${t('sumMax', { n: brake(S) + d })}</b><small>${t('brakeDrag', { b: brake(S), d })}</small>`;
-  } else {
-    const sum = S.slots.thr.cap && S.slots.thr.cop ? S.slots.thr.cap + S.slots.thr.cop - d : 0;
-    const now = play && sum ? cellsFor(sum) : 0;
-    $('#m-thr').innerHTML = `<span class="bands">${[[1, `~${4 + d}`], [2, `${5 + d}–${7 + d}`], [3, `${8 + d}~`]].map(([n, range]) => `<span class="${now === n ? 'on' : ''}"><b>${t('band', { n })}</b>${range}</span>`).join('')}</span>`;
-  }
-  $('#m-pedal').innerHTML = `<b>${t('brake', { n: brake(S) })}</b><small>${seatName('cap')} ${S.pedal.cap || '–'} · ${seatName('cop')} ${S.pedal.cop || '–'}</small>`;
-  const c = nextCloud(S);
-  $('#m-beam').innerHTML = c ? `<b>${t('thick', { n: c.hp })}</b><small>${t('ahead', { n: c.c - S.pos })}</small>` : `<b>${t('clear')}</b>`;
-  $('#m-cup').innerHTML = `<span class="cups">${Array.from({ length: MAX_COFFEE }, (_, i) => `<i class="${i < S.coffee ? 'on' : ''}">${icon.cup}</i>`).join('')}</span>`;
+  const nFlap = nextFlapIdx(S);
+  const nBrk = nextBrakeIdx(S);
+  const mustAxisCap = play && seat === 'cap' && missing(S, 'cap').includes('axis');
+  const mustAxisCop = play && seat === 'cop' && missing(S, 'cop').includes('axis');
+  const mustEngCap = play && seat === 'cap' && missing(S, 'cap').includes('eng');
+  const mustEngCop = play && seat === 'cop' && missing(S, 'cop').includes('eng');
+  const canRerollNow = play && S.rerolls > 0 && leftCount(S, 'cap') + leftCount(S, 'cop') > 0;
 
-  document.querySelectorAll('#deck .slot').forEach((el) => {
-    const who = el.dataset.seat;
-    const { v, key, cap, need, open } = slotView(el.dataset.slot, who);
-    const stay = !ROUND_SLOTS.includes(key);
-    const can = play && who === seat && open && sel && !whyNot(S, seat, key, sel.v);
-    const must = play && who === seat && missing(S, seat).includes(key);
-    const ghost = can && target === key;
-    const hot = S.last && S.last.seat === who && S.last.slot === key && S.ev.length && !(key === 'flap' && !v)
-      && (key !== 'flap' || Number(el.dataset.slot[4]) === S.flaps.length - 1);
-    el.className = `slot ${who} ${v ? 'full' : ''} ${can ? 'can' : ''} ${ghost ? 'ghost' : ''} ${must ? 'must' : ''} ${hot ? 'hot' : ''} ${S.phase === 'brief' && !stay ? 'old' : ''}`;
-    el.innerHTML = `<small>${cap}</small>${v ? die(v, who) : ghost ? die(sel.v, who, 'g') : `<em>${need}</em>`}`;
-    el.setAttribute('aria-label', `${seatName(who)} ${cap} ${v || need || t('empty')}`);
-  });
+  app.className = 'game';
+  app.innerHTML = `
+    <header class="top-strip-bar">
+      <button class="link" data-act="menu" aria-label="${t('menu')}">☰</button>
+      <span class="hdr-title"><b>${lv.code}</b> <span class="hdr-eng">${lv.engName}</span> · ${t('roundOf', { r: S.round, of: ROUNDS, alt: altitude(S) })}</span>
+      ${pillTxt ? `<span class="${pillCls}">${pillTxt}</span>` : ''}
+    </header>
+    <div id="ticker" aria-live="polite">${tickerHtml}</div>
+    <section class="board-stage">
+      <div class="cockpit-head">
+        <div class="cockpit-ear left">
+          <button class="reroll-well ${S.rerolls ? '' : 'empty'} ${canRerollNow ? 'can' : ''}" data-act="rerollStart" aria-label="${t('aReroll')}">
+            ${icon.reroll}${S.rerolls ? `<span class="rr-badge">${S.rerolls}</span>` : ''}
+          </button>
+        </div>
+        ${approachStripFull(S, radioHighlight)}
+        <div class="cockpit-bridge"></div>
+        ${altitudeStripFull(S)}
+        <div class="cockpit-ear right">
+          ${renderSlot({ key: 'radCop0', owner: 'cop', val: S.slots.radCop0, content: icon.radio })}
+        </div>
+      </div>
+      <div class="cockpit">
+        ${fuelHtml}
+        <div class="cockpit-body">
+          <div class="side-rail-col">
+            ${renderSlot({ key: 'radCap', owner: 'cap', val: S.slots.radCap, content: icon.radio })}
+            <div class="rail">
+              ${icon.planeGear}
+              ${GEAR.map((g, i) => `<div class="rail-item">
+                ${renderSlot({ key: g.key, owner: 'cap', val: S.slots.gear[i], done: S.gearOn[i], content: `<span class="slot-lbl">${g.label}</span>` })}
+                ${toggleSwitch(S.gearOn[i])}
+              </div>`).join('')}
+            </div>
+          </div>
 
-  tray(mine, play, over);
+          <div class="center-col">
+            <div class="dial-arc-stage">
+              <div class="axis-float left">${renderSlot({ key: 'axis', owner: 'cap', val: S.slots.axis.cap, content: icon.axis, must: mustAxisCap })}</div>
+              <div class="axis-float right">${renderSlot({ key: 'axis', owner: 'cop', val: S.slots.axis.cop, content: icon.axis, must: mustAxisCop })}</div>
+              ${horizonSpeedDial(S)}
+              <span class="axis-readout">${t('tilt', { tilt: S.tilt })}${windOf(S) ? ` · ${t('windBadge', { w: windOf(S) })}` : ''}</span>
+            </div>
+            <div class="eng-row">
+              ${renderSlot({ key: 'eng', owner: 'cap', val: S.slots.eng.cap, content: icon.engine, must: mustEngCap })}
+              <div class="eng-plus"><span>+</span>${icon.planeLand}</div>
+              ${renderSlot({ key: 'eng', owner: 'cop', val: S.slots.eng.cop, content: icon.engine, must: mustEngCop })}
+            </div>
+            ${brakeArc(S)}
+            <div class="brakes-row">
+              ${BRAKES.map((b, i) => `<div class="brk-item">
+                ${renderSlot({
+                  key: b.key, owner: 'cap', val: S.slots.brakes[i],
+                  done: S.brakesOn[i], locked: !S.brakesOn[i] && i !== nBrk,
+                  content: `<span class="slot-lbl">${b.label}</span>`,
+                })}
+                ${toggleSwitch(S.brakesOn[i])}
+              </div>`).join('<span class="brk-arrow">▶</span>')}
+            </div>
+          </div>
+
+          <div class="side-rail-col">
+            ${renderSlot({ key: 'radCop1', owner: 'cop', val: S.slots.radCop1, content: icon.radio })}
+            <div class="rail">
+              ${icon.planeFlap}
+              ${FLAPS.map((f, i) => `<div class="rail-item">
+                ${renderSlot({
+                  key: f.key, owner: 'cop', val: S.slots.flaps[i],
+                  done: S.flapsOn[i], locked: !S.flapsOn[i] && i !== nFlap,
+                  content: `<span class="slot-lbl">${f.label}</span>`,
+                })}
+                ${toggleSwitch(S.flapsOn[i])}
+              </div>`).join('<span class="rail-arrow">▼</span>')}
+            </div>
+          </div>
+        </div>
+
+        <div class="coffee-panel">
+          ${coffeePlateBg}
+          <div class="cup-bank" aria-label="${slotName('cup0')} ${S.coffee}/${MAX_COFFEE}">
+            ${Array.from({ length: MAX_COFFEE }, (_, i) => coffeeCupWell(i < S.coffee)).join('')}
+          </div>
+          <div class="cup-slots">
+            ${COFFEE_SLOTS.map((k) => renderSlot({
+              key: k, owner: 'both', val: S.slots[k].v, dieSeat: S.slots[k].seat, content: icon.coffeeSlot,
+            })).join('')}
+          </div>
+        </div>
+      </div>
+    </section>
+    <section class="tray ${seat}" id="tray">${trayHtml(mine, play, over, isReroll)}</section>`;
 }
 
-function tray(mine, play, over) {
-  const box = $('#tray');
+function trayHtml(mine, play, over, isReroll) {
   const outcome = S.result && (S.result.win ? t('won', { name: levelName(S.level) }) : t(S.result.why));
-  if (over) { box.innerHTML = `<p class="hint">${outcome}</p><button class="btn main wide" data-act="result">${t('result')}</button>`; return; }
-  if (!play) {
-    const rw = runway(S);
-    const c = nextCloud(S);
-    const w = windOf(S);
-    const roundsLeft = ROUNDS - S.round;
-    const go = S.round === ROUNDS
-      ? t('briefLast', { n: brake(S) + drag(S) })
-      : t('briefGo', { turns: roundsLeft, cells: rw.from === rw.to ? rw.to - S.pos : `${Math.max(0, rw.from - S.pos)}~${rw.to - S.pos}` });
-    box.innerHTML = `<div class="brief"><p>${go} ${w ? t('briefWind', { w }) : ''} ${c ? t('briefCloud', { n: c.c - S.pos, hp: c.hp }) : ''}</p>
-      <button class="btn main wide" data-act="ready" ${S.ready[seat] || busy ? 'disabled' : ''}>${t(S.ready[seat] ? 'readyWait' : S.ready[other(seat)] ? 'readyMate' : 'ready')}</button></div>`;
-    return;
+  if (over) {
+    return `<p class="hint">${outcome}</p><button class="btn main wide" data-act="result">${t('result')}</button>`;
   }
-  const dice = hand();
-  const cost = sel ? coffeeCost(dice[sel.i], sel.v) : 0;
-  const canV = (v) => sel && v >= 1 && v <= 6 && coffeeCost(dice[sel.i], v) <= S.coffee;
-  let hint;
-  if (picking) hint = t('pickReroll');
-  else if (sel && target) hint = `<b>${slotName(target)}</b> ${msg(preview(S, seat, target, sel.v))}`;
-  else if (sel) hint = cost ? t('costHint', { n: cost }) : t('pickSlot');
-  else hint = mine ? t('myTurn') : t('mateTurn', { seat: other(seat) });
+  if (S.phase === 'brief') {
+    return `<button class="btn ${seat === 'cop' ? 'cop-main' : 'main'} wide" data-act="ready" ${S.ready[seat] || busy ? 'disabled' : ''}>${t(S.ready[seat] ? 'readyWait' : S.ready[other(seat)] ? 'readyMate' : 'ready')}</button>`;
+  }
 
-  box.innerHTML = `<p class="hint ${mine ? 'mine' : ''}"><span>${hint}</span></p>
+  const dice = hand();
+  if (isReroll) {
+    const done = S.rerollDone[seat];
+    return `<p class="hint mine" id="tray-hint"><span>${done ? t('rerollWait') : t('rerollPrompt')}</span></p>
+      <div class="hand-row"><div class="hand">${dice.map((v, i) => {
+        const used = S.used[seat].includes(i);
+        const on = !done && picking?.has(i);
+        return `<button class="pick ${on ? 'on' : ''}" data-act="pickReroll" data-i="${i}" ${used || done ? 'disabled' : ''} aria-pressed="${!!on}">${used ? '' : die(v, seat)}</button>`;
+      }).join('')}</div></div>
+      <div class="tools">
+        <button class="btn ${seat === 'cop' ? 'cop-main' : 'main'} wide" data-act="confirmReroll" ${done || busy ? 'disabled' : ''}>${t('rerollConfirm', { n: picking?.size || 0 })}</button>
+      </div>`;
+  }
+
+  const canV = (v) => sel && v >= 1 && v <= 6 && coffeeCost(dice[sel.i], v, sel.flip) <= S.coffee;
+  const canAdapt = sel && S.ability === 'adaptation' && !S.adaptUsed[seat];
+  const canForesight = mine && S.foresightReady && S.used.cap.length + S.used.cop.length === 0;
+  const canReroll = S.rerolls > 0 && leftCount(S, 'cap') + leftCount(S, 'cop') > 0;
+
+  if (pickingForesight) {
+    return `<div class="tray-single">
+      <div class="hand">${dice.map((v, i) => {
+        const used = S.used[seat].includes(i);
+        return `<button class="pick" data-act="doForesight" data-i="${i}" ${used ? 'disabled' : ''}>${used ? '' : die(v, seat)}</button>`;
+      }).join('')}</div>
+      <button class="btn sq-side" data-act="cancelForesight">${t('cancel')}</button>
+    </div>`;
+  }
+
+  return `<div class="tray-single">
+    <div class="tray-left">
+      <button class="btn sq-pm" data-act="adj" data-d="-1" aria-label="${t('aDown')}" ${sel && canV(sel.v - 1) ? '' : 'disabled'}>−1</button>
+      <button class="btn sq-pm" data-act="adj" data-d="1" aria-label="${t('aUp')}" ${sel && canV(sel.v + 1) ? '' : 'disabled'}>+1</button>
+    </div>
     <div class="hand">${dice.map((v, i) => {
       const used = S.used[seat].includes(i);
-      const on = picking ? picking.has(i) : sel?.i === i;
-      return `<button class="pick ${on ? 'on' : ''}" data-act="${picking ? 'pick' : 'die'}" data-i="${i}" ${used ? 'disabled' : ''} aria-pressed="${on}">${used ? '' : die(on && !picking ? sel.v : v, seat)}</button>`;
+      const on = sel?.i === i;
+      const showVal = on ? sel.v : v;
+      const isRolling = !used && rollingMask?.has(i);
+      const inner = used ? '' : isRolling ? rollingDie3D(showVal, seat, i) : die(showVal, seat);
+      return `<button class="pick ${on ? 'on' : ''}" data-act="die" data-i="${i}" ${used ? 'disabled' : ''} aria-pressed="${on}">${inner}</button>`;
     }).join('')}</div>
-    <div class="tools">${picking ? `
-      <button class="btn" data-act="nofeather">${t('cancel')}</button>
-      <button class="btn main" data-act="dofeather" ${picking.size && mine && !busy ? '' : 'disabled'}>${t('reroll', { n: picking.size })}</button>` : `
-      <button class="btn sq" data-act="adj" data-d="-1" aria-label="${t('aDown')}" ${sel && canV(sel.v - 1) ? '' : 'disabled'}>−</button>
-      <button class="btn sq" data-act="adj" data-d="1" aria-label="${t('aUp')}" ${sel && canV(sel.v + 1) ? '' : 'disabled'}>＋</button>
-      <button class="btn sq" data-act="flip" aria-label="${t('aFlip')}" ${sel && canV(7 - sel.v) ? '' : 'disabled'}>${t('flip')}</button>
-      <button class="btn sq" data-act="feather" aria-label="${t('aFeather')}" ${mine && S.feathers ? '' : 'disabled'}>${icon.feather}${S.feathers}</button>
-      <button class="btn main" data-act="place" ${mine && sel && target && !busy ? '' : 'disabled'}>${t('place')}</button>`}
-    </div>`;
+    <div class="tray-right">
+      ${canAdapt ? `<button class="btn sq-side ${sel.flip ? 'active' : ''}" data-act="adaptFlip" aria-label="${t('aAdapt')}">${t('adaptBtn')}</button>` : ''}
+      ${canForesight ? `<button class="btn sq-side" data-act="startForesight" aria-label="${t('aForesight')}">${t('foresightBtn')}</button>` : ''}
+      <button class="btn sq-side" data-act="rerollStart" aria-label="${t('aReroll')}" ${canReroll ? '' : 'disabled'}>🎲${S.rerolls}</button>
+    </div>
+  </div>`;
 }
+
+// ── 드래그 앤 드롭 (손으로 주사위 끌어다 놓으면 즉시 배치) ──
+function clearDrag() {
+  if (!drag) return;
+  drag.ghost?.remove();
+  drag.hoverEl?.classList.remove('drop-hover');
+  drag.srcEl?.classList.remove('dragging');
+  drag = null;
+}
+
+function slotAt(x, y) {
+  const els = document.elementsFromPoint(x, y);
+  for (const el of els) {
+    const slot = el.closest?.('.slot[data-slot]');
+    if (slot) return slot;
+  }
+  return null;
+}
+
+function updateDragHover(x, y) {
+  if (!drag) return;
+  const el = slotAt(x, y);
+  if (el !== drag.hoverEl) {
+    drag.hoverEl?.classList.remove('drop-hover');
+    drag.hoverEl = null;
+    const tickerEl = $('#ticker');
+    if (el) {
+      const key = el.dataset.slot;
+      const owner = el.dataset.owner;
+      const ok = (owner === 'both' || owner === seat) && !whyNot(S, seat, key, drag.v);
+      if (ok) {
+        drag.hoverEl = el;
+        el.classList.add('drop-hover');
+        if (tickerEl) tickerEl.innerHTML = `<b>${slotName(key)}</b> · ${msg(preview(S, seat, key, drag.v))}`;
+      }
+    }
+  }
+}
+
+document.addEventListener('pointerdown', (e) => {
+  if (e.button && e.button !== 0) return;
+  const btn = e.target.closest('.pick[data-act="die"]');
+  if (!btn || btn.disabled || !S || S.phase !== 'play' || S.turn !== seat || busy || rollingMask) return;
+  const i = Number(btn.dataset.i);
+  const base = hand()[i];
+  const v = sel?.i === i ? sel.v : base;
+  const flip = sel?.i === i ? !!sel.flip : false;
+  drag = {
+    pid: e.pointerId, i, v, from: base, flip,
+    startX: e.clientX, startY: e.clientY,
+    moved: false, isTouch: e.pointerType === 'touch',
+    srcEl: btn, ghost: null, hoverEl: null,
+  };
+});
+
+document.addEventListener('pointermove', (e) => {
+  if (!drag || e.pointerId !== drag.pid) return;
+  const dx = e.clientX - drag.startX;
+  const dy = e.clientY - drag.startY;
+  if (!drag.moved) {
+    if (Math.hypot(dx, dy) < 6) return;
+    drag.moved = true;
+    // 선택 상태 동기화 및 배치 가능한 칸 즉시 하이라이트
+    sel = { i: drag.i, v: drag.v, flip: drag.flip };
+    document.querySelectorAll('.slot[data-slot]').forEach((el) => {
+      const ok = (el.dataset.owner === 'both' || el.dataset.owner === seat) && !whyNot(S, seat, el.dataset.slot, drag.v);
+      el.classList.toggle('can', ok);
+    });
+    drag.srcEl.classList.add('dragging');
+    const g = document.createElement('div');
+    g.className = 'drag-ghost';
+    g.innerHTML = die(drag.v, seat);
+    document.body.append(g);
+    drag.ghost = g;
+  }
+  e.preventDefault();
+  const yOff = drag.isTouch ? -26 : 0;
+  const gx = e.clientX;
+  const gy = e.clientY + yOff;
+  drag.ghost.style.left = `${gx}px`;
+  drag.ghost.style.top = `${gy}px`;
+  updateDragHover(gx, gy);
+}, { passive: false });
+
+document.addEventListener('pointerup', async (e) => {
+  if (!drag || e.pointerId !== drag.pid) return;
+  const d = drag;
+  if (!d.moved) {
+    clearDrag();
+    return; // 일반 클릭 이벤트로 선택 토글 처리
+  }
+  const yOff = d.isTouch ? -26 : 0;
+  const dropEl = slotAt(e.clientX, e.clientY + yOff);
+  clearDrag();
+  // 클릭 중복 발동 억제용 플래그
+  suppressNextClick = true;
+  setTimeout(() => { suppressNextClick = false; }, 120);
+
+  if (!dropEl) { paint(); return; }
+  const key = dropEl.dataset.slot;
+  const owner = dropEl.dataset.owner;
+  if (owner !== 'both' && owner !== seat) {
+    toast(DICT[getLang()].help[key]); paint(); return;
+  }
+  const why = whyNot(S, seat, key, d.v);
+  if (why) { toast(msg(why)); paint(); return; }
+  sel = null;
+  await send({ t: 'place', seat, slot: key, v: d.v, from: d.from, die: d.i, flip: d.flip });
+});
+
+document.addEventListener('pointercancel', (e) => {
+  if (drag && e.pointerId === drag.pid) { clearDrag(); paint(); }
+});
+
+let suppressNextClick = false;
 
 // ── 결과 / 도움말 / 메뉴 ─────────────────────────────────────
 function showResult() {
   const r = S.result;
   const lv = levelById(S.level);
   openSheet(`
-    ${r.win ? `<div class="won">${stamp(lv, r.stars, 'big')}</div>` : ''}
+    ${r.win ? `<div class="won">${airportCard(lv, r.stars, 'big')}</div>` : ''}
     <h2>${r.win ? t('won', { name: levelName(lv.id) }) : t('lost')}</h2>
-    <p class="${r.win ? 'dim' : 'bad'}">${r.win ? t('starsLine', { clean: S.hits === 0, level: S.tilt === 0 }) : t(r.why)}</p>
-    <ul class="check">${checklist(S).map((c) => `<li class="${c.ok ? 'ok' : 'no'}"><span>${c.ok ? '✓' : '✕'} ${DICT[getLang()].check[c.key]}</span><b>${c.key === 'tilt' ? t('tilt', { tilt: c.tilt }) : c.now || ''}</b></li>`).join('')}</ul>
+    <p class="${r.win ? 'dim' : 'bad'}">${r.win ? t('starsLine', { brakes: brakeCount(S) === 3 || S.coffee >= 1, spare: S.rerolls >= 1 || (brakeCount(S) === 3 && S.coffee >= 1) }) : t(r.why)}</p>
+    <ul class="check">${checklist(S).map((c) => `<li class="${c.ok ? 'ok' : 'no'}"><span>${c.ok ? '✓' : '✕'} ${DICT[getLang()].check[c.key]}</span><b>${c.key === 'axis' ? t('tilt', { tilt: c.tilt }) : c.now || ''}</b></li>`).join('')}</ul>
     <button class="btn main wide" data-act="start">${t('again')}</button>
     <button class="btn wide" data-act="lobby">${t('otherDest')}</button>
     <button class="btn ghost wide" data-act="close">${t('view')}</button>`, 'mid');
@@ -463,7 +691,7 @@ function menu() {
     <button class="btn ghost wide" data-act="close">${t('resume')}</button>`, 'mid');
 }
 
-// ── 입력 ─────────────────────────────────────────────────────
+// ── 입력 처리 ────────────────────────────────────────────────
 const acts = {
   async create() {
     if (busy) return;
@@ -487,6 +715,7 @@ const acts = {
   },
   swap: () => send({ t: 'swap' }),
   level: (b) => { if (b.dataset.id !== S.level) send({ t: 'level', id: b.dataset.id }); },
+  ability: (b) => { if (b.dataset.id !== S.ability) send({ t: 'ability', id: b.dataset.id }); },
   start: () => send({ t: 'start' }),
   lobby: () => { closeSheet(); send({ t: 'lobby' }); },
   async share() {
@@ -500,33 +729,64 @@ const acts = {
   ready: () => send({ t: 'ready', seat, round: S.round }),
   die(b) {
     const i = Number(b.dataset.i);
-    sel = sel?.i === i ? null : { i, v: hand()[i] };
-    target = null; paint();
+    sel = sel?.i === i ? null : { i, v: hand()[i], flip: false };
+    paint();
   },
-  adj(b) { sel.v += Number(b.dataset.d); if (target && whyNot(S, seat, target, sel.v)) target = null; paint(); },
-  flip() { sel.v = 7 - sel.v; if (target && whyNot(S, seat, target, sel.v)) target = null; paint(); },
-  slot(b) {
-    const { key, open } = slotView(b.dataset.slot, b.dataset.seat);
-    if (S.phase !== 'play' || !sel || b.dataset.seat !== seat) { toast(DICT[getLang()].help[key]); return; }
-    const why = open ? whyNot(S, seat, key, sel.v) : { k: key !== 'flap' ? (ROUND_SLOTS.includes(key) ? 'whyUsed' : 'whyGearDone') : S.flaps.length >= 3 ? 'whyFlapDone' : 'whyFlapOrder' };
+  adj(b) {
+    sel.v += Number(b.dataset.d);
+    paint();
+  },
+  adaptFlip() {
+    if (!sel) return;
+    sel.flip = !sel.flip;
+    sel.v = sel.flip ? 7 - hand()[sel.i] : hand()[sel.i];
+    paint();
+  },
+  async slot(b) {
+    const key = b.dataset.slot;
+    const owner = b.dataset.owner;
+    if (S.phase !== 'play' || !sel || S.turn !== seat || (owner !== 'both' && owner !== seat)) {
+      toast(DICT[getLang()].help[key]); return;
+    }
+    const why = whyNot(S, seat, key, sel.v);
     if (why) { toast(msg(why)); return; }
-    target = target === key ? null : key; paint();
-  },
-  async place() {
-    if (!sel || !target) return;
-    const a = { t: 'place', seat, slot: target, v: sel.v, from: hand()[sel.i], die: sel.i };
-    sel = null; target = null;
+    // 선택 상태에서 칸을 눌러도 묻지 않고 즉시 배치
+    const a = { t: 'place', seat, slot: key, v: sel.v, from: hand()[sel.i], die: sel.i, flip: !!sel.flip };
+    sel = null;
     await send(a);
   },
-  feather() { picking = new Set(); sel = null; target = null; paint(); },
-  nofeather() { picking = null; paint(); },
-  pick(b) { const i = Number(b.dataset.i); if (picking.has(i)) picking.delete(i); else picking.add(i); paint(); },
-  async dofeather() {
-    const idx = [...picking];
-    if (await send({ t: 'feather', seat })) { reroll(seat, idx); picking = null; paint(); }
+  rerollStart() {
+    if (S.phase !== 'play' || S.rerolls < 1) { toast(DICT[getLang()].help.reroll); return; }
+    send({ t: 'rerollStart', seat });
+  },
+  pickReroll(b) {
+    if (!picking) return;
+    const i = Number(b.dataset.i);
+    if (picking.has(i)) picking.delete(i); else picking.add(i);
+    paint();
+  },
+  async confirmReroll() {
+    const idx = [...(picking || [])];
+    reroll(seat, idx);
+    if (idx.length) triggerRollAnim(idx);
+    picking = null;
+    await send({ t: 'rerollDone', seat, count: idx.length });
+  },
+  startForesight() { pickingForesight = true; sel = null; paint(); },
+  cancelForesight() { pickingForesight = false; paint(); },
+  async doForesight(b) {
+    const i = Number(b.dataset.i);
+    pickingForesight = false;
+    if (await send({ t: 'foresight', seat })) {
+      reroll(seat, [i]);
+      triggerRollAnim([i]);
+      paint();
+    }
   },
 };
+
 document.addEventListener('click', (e) => {
+  if (suppressNextClick) return;
   const b = e.target.closest('[data-act]');
   if (b && !b.disabled && slotGuard(b)) acts[b.dataset.act]?.(b);
 });

@@ -1,43 +1,61 @@
-// 목적지(레벨) 목록. 이름과 설명은 i18n.js의 levels에 있다.
-// 숫자만 바꾸면 난이도를 조절할 수 있다.
-//  dist   : 활주로 끝까지의 칸 수
-//  window : 활주로 길이(칸). 5라운드가 끝날 때 이 구간 안에 있어야 한다.
-//  clouds : [칸, 두께]
-//  wind   : 라운드별 바람. 음수 = 왼쪽으로, 양수 = 오른쪽으로 기운다.
-//  peaks  : [칸, 높이] 그 칸에서는 고도가 높이보다 커야 한다.
-export const ROUNDS = 6;
+// 공항 시나리오(목적지) 및 특수 능력 목록. 이름과 설명은 i18n.js에 있다.
+//  code    : IATA 공항 코드
+//  tier    : 난이도 색상 (green / yellow / orange / red)
+//  rank    : 난이도 별 수 (1~4)
+//  planes  : 진입 트랙 각 칸의 비행기 수 (0 = 시작 구름 칸, 마지막 = 공항)
+//  rerolls : 재굴림 토큰이 놓인 라운드 번호 (1 = 6000ft, 5 = 2000ft 등)
+//  wind    : 라운드별 측풍 (0 = 없음, 음수 = 왼쪽, 양수 = 오른쪽)
+//  fuel    : 연료 모듈 시작량 (0이면 연료 규칙 미사용)
+//  coffee  : 시작 시 계기판에 놓인 커피 수
+export const ROUNDS = 7;
+export const ALTITUDES = [6000, 5000, 4000, 3000, 2000, 1000, 0];
+
+export const ABILITIES = ['none', 'steering', 'mastery', 'adaptation', 'foresight'];
 
 export const LEVELS = [
   {
-    id: 'solseom', rank: 1,
-    dist: 9, window: 2, clouds: [[3, 6], [6, 7]], wind: [0, 0, 0, 0, 0, 0],
-    peaks: [], coffee: 1, feathers: 2, art: 'pine',
+    id: 'yul', code: 'YUL', engName: 'Montréal-Trudeau', tier: 'green', rank: 1,
+    planes: [0, 0, 1, 2, 1, 3, 2],
+    rerolls: [1, 5],
+    wind: [0, 0, 0, 0, 0, 0, 0],
+    fuel: 0, coffee: 0, art: 'yul',
   },
   {
-    id: 'angaegot', rank: 2,
-    dist: 10, window: 2, clouds: [[2, 6], [4, 8], [6, 9], [8, 8]], wind: [0, 0, 0, 0, 0, 0],
-    peaks: [], coffee: 1, feathers: 2, art: 'fog',
+    id: 'hnd', code: 'HND', engName: 'Tokyo Haneda', tier: 'green', rank: 1,
+    planes: [0, 1, 1, 2, 2, 2, 2],
+    rerolls: [1, 5],
+    wind: [0, 0, 0, 0, 0, 0, 0],
+    fuel: 0, coffee: 1, art: 'hnd',
   },
   {
-    id: 'baramgol', rank: 3,
-    dist: 10, window: 2, clouds: [[3, 9], [5, 10], [8, 9]], wind: [2, -2, 3, -1, -3, 2],
-    peaks: [], coffee: 0, feathers: 2, art: 'wind',
+    id: 'prg', code: 'PRG', engName: 'Prague Václav Havel', tier: 'yellow', rank: 2,
+    planes: [0, 0, 1, 2, 2, 1, 3, 2],
+    rerolls: [1, 5],
+    wind: [0, 0, 1, 0, -1, 0, 0],
+    fuel: 0, coffee: 1, art: 'prg',
   },
   {
-    id: 'seoritjae', rank: 3,
-    dist: 10, window: 2, clouds: [[2, 9], [5, 8], [8, 10]], wind: [0, 2, -1, -2, 1, 0],
-    peaks: [[4, 3], [5, 3], [6, 3]], coffee: 0, feathers: 2, art: 'peak',
+    id: 'kul', code: 'KUL', engName: 'Kuala Lumpur', tier: 'yellow', rank: 2,
+    planes: [0, 1, 2, 1, 2, 3, 2],
+    rerolls: [1, 5],
+    wind: [0, 0, 0, 0, 0, 0, 0],
+    fuel: 20, coffee: 0, art: 'kul',
   },
   {
-    id: 'yuriman', rank: 4,
-    dist: 9, window: 1, clouds: [[2, 7], [4, 9], [6, 9], [8, 9]], wind: [1, 2, -2, 2, -1, -2],
-    peaks: [], coffee: 1, feathers: 1, art: 'bay',
+    id: 'lhr', code: 'LHR', engName: 'London Heathrow', tier: 'orange', rank: 3,
+    planes: [0, 1, 2, 2, 2, 3, 3, 2],
+    rerolls: [1, 5],
+    wind: [0, 1, -1, 1, -1, 0, 0],
+    fuel: 0, coffee: 1, art: 'lhr',
   },
   {
-    id: 'byeolttong', rank: 5,
-    dist: 11, window: 1, clouds: [[2, 8], [4, 10], [8, 10], [10, 9]], wind: [-2, 3, -2, 1, 2, -3],
-    peaks: [[5, 3], [6, 2]], coffee: 0, feathers: 1, art: 'star',
+    id: 'pbh', code: 'PBH', engName: 'Paro International', tier: 'red', rank: 4,
+    planes: [0, 1, 1, 2, 2, 2, 3, 3],
+    rerolls: [1, 5],
+    wind: [0, -1, 1, -1, 1, -1, 0],
+    fuel: 20, coffee: 0, art: 'pbh',
   },
 ];
 
 export const levelById = (id) => LEVELS.find((l) => l.id === id) || LEVELS[0];
+export const abilityValid = (id) => (ABILITIES.includes(id) ? id : 'none');
