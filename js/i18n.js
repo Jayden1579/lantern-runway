@@ -164,6 +164,8 @@ const ko = {
   },
   result: '결과 보기', again: '다시 비행하기', otherDest: '다른 공항 고르기', view: '계기판 보기',
   roomTitle: ({ code }) => `방 ${code}`, endFlight: '비행 끝내고 대기실로', resume: '계속하기', close: '닫기',
+  settings: '설정', appUpdate: '앱 업데이트', updateCheck: '업데이트 확인', updateInstall: ({ v }) => `v${v} 설치`,
+  updateBusy: '확인 중…', updateReady: ({ v }) => `새 버전 v${v} 설치 준비 완료`, updateHint: '새 버전을 확인하고 바로 설치할 수 있어요.',
   rules: `<p>두 플레이어가 <b>기장(파랑)</b>과 <b>부기장(주황)</b>이 되어 7라운드 안에 비행기를 공항에 안전하게 착륙시키는 협력 게임입니다.</p>
     <h3>라운드 진행 (3단계)</h3>
     <ol>
@@ -343,6 +345,8 @@ const ja = {
   },
   result: '結果を見る', again: 'もう一度飛ぶ', otherDest: '別の空港を選ぶ', view: '計器パネルを見る',
   roomTitle: ({ code }) => `部屋 ${code}`, endFlight: '飛行を終えて待合室へ', resume: '続ける', close: '閉じる',
+  settings: '設定', appUpdate: 'アプリ更新', updateCheck: 'アップデート確認', updateInstall: ({ v }) => `v${v} をインストール`,
+  updateBusy: '確認中…', updateReady: ({ v }) => `新バージョン v${v} の準備完了`, updateHint: '最新バージョンを確認してすぐ更新できます。',
   rules: `<p><b>機長（青）</b>と<b>副操縦士（橙）</b>の2人で協力し、7ラウンド以内に旅客機を安全に着陸させるゲームです。</p>
     <h3>ラウンドの流れ（3ステップ）</h3>
     <ol>
@@ -523,6 +527,8 @@ const en = {
   },
   result: 'View result', again: 'Fly again', otherDest: 'Choose airport', view: 'Inspect panel',
   roomTitle: ({ code }) => `Room ${code}`, endFlight: 'End flight & lobby', resume: 'Resume', close: 'Close',
+  settings: 'Settings', appUpdate: 'App Update', updateCheck: 'Check for updates', updateInstall: ({ v }) => `Install v${v}`,
+  updateBusy: 'Checking…', updateReady: ({ v }) => `Version v${v} ready to install`, updateHint: 'Check GitHub Releases and install updates in-app.',
   rules: `<p><b>Pilot (Blue)</b> and <b>Co-Pilot (Orange)</b> work together in silence to land an airliner safely within 7 rounds.</p>
     <h3>Each Round (3 Steps)</h3>
     <ol>

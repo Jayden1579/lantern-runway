@@ -52,7 +52,7 @@ svg { display: block; }
 
 #app {
   max-width: 450px; margin: 0 auto; min-height: 100vh; min-height: 100dvh;
-  padding: env(safe-area-inset-top) 10px calc(10px + env(safe-area-inset-bottom));
+  padding: max(env(safe-area-inset-top), var(--android-top-inset, 0px)) 10px calc(10px + env(safe-area-inset-bottom));
 }
 
 .btn {
@@ -169,7 +169,7 @@ svg { display: block; }
 .game {
   min-height: 100vh; min-height: 100dvh;
   display: grid; grid-template-rows: auto auto 1fr auto; gap: 5px;
-  padding: env(safe-area-inset-top) 6px calc(6px + env(safe-area-inset-bottom)) !important;
+  padding: max(env(safe-area-inset-top), var(--android-top-inset, 0px)) 6px calc(6px + env(safe-area-inset-bottom)) !important;
 }
 .board-stage {
   display: flex; flex-direction: column; justify-content: flex-end; min-height: 0;
@@ -692,6 +692,13 @@ svg { display: block; }
 .check b { font-weight: 600; color: var(--soft); }
 .check .no { color: var(--bad); } .check .ok span { color: var(--good); }
 .won { display: grid; justify-items: center; padding: 4px 0; }
+.upd-box {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+  padding: 11px 12px; display: grid; gap: 8px;
+}
+.upd-hdr { display: flex; justify-content: space-between; align-items: baseline; font-size: 13.5px; }
+.upd-hdr span { color: var(--soft); font-family: var(--display); font-size: 14px; }
+.upd-msg { font-size: 13px; color: var(--soft); line-height: 1.4; }
 
 #toast {
   position: fixed; left: 50%; bottom: calc(120px + env(safe-area-inset-bottom));
@@ -702,24 +709,71 @@ svg { display: block; }
 }
 #toast.on { opacity: 1; transform: translate(-50%, 0); }
 
-/* 아주 작은 폰(폭 375px 이하 또는 높이 700px 이하) 대응 */
-@media (max-width: 375px) {
+/* 아이폰 12 Mini(375x812pt, Safari ~650px / PWA ~731px) 및 컴팩트 폰 대응 */
+@media (max-width: 380px) {
   .cockpit-head { grid-template-columns: 1fr 94px 8px 94px 1fr; }
   .cockpit-body { grid-template-columns: 46px 1fr 46px; gap: 3px; }
   .slot, .rail .slot, .brakes-row .slot { width: 38px; height: 32px; }
   .slot .die { width: 26px; }
+  .axis-float { top: 10px; }
+  .axis-float.left { left: 6px; }
+  .axis-float.right { right: 6px; }
+  .axis-float .slot { width: 38px; height: 36px; }
+  .coffee-panel { margin-top: -24px; min-height: 68px; padding: 4px 8px 5px 10px; }
+  .cup-bank { grid-template-columns: repeat(2, 38px); grid-template-rows: 29px 29px; }
+  .cup-well-svg { width: 38px; height: 29px; }
+  .cup-slots { padding-top: 24px; }
+  .coffee-panel .slot { width: 32px; height: 28px; }
+  .coffee-panel .slot .die { width: 23px; }
   .hand { grid-template-columns: repeat(4, 38px); gap: 5px; }
   .pick { width: 38px; height: 38px; } .pick .die { width: 36px; }
   .sq-pm { min-width: 30px; min-height: 38px; font-size: 12px; }
   .sq-side { min-width: 40px; min-height: 38px; font-size: 12px; }
 }
-@media (max-height: 700px) {
-  .trk-cell, .alt-cell { height: 15px; }
-  .trk-cell.now, .alt-cell.now { height: 19px; }
+@media (max-height: 745px) {
+  .game { gap: 3px; }
+  .cockpit-ear, .cockpit-bridge, .u-slot::after { height: 46px; }
+  .trk-cell, .alt-cell { height: 17px; }
+  .trk-cell.now, .alt-cell.now { height: 23px; }
   .mini-plane { width: 12px; height: 12px; }
-  .rail .slot { height: 31px; }
-  .brakes-row .slot { height: 30px; }
-  .pick { width: 44px; height: 44px; } .pick .die { width: 40px; }
-  .tools .btn { min-height: 32px; }
+  .cockpit { padding: 6px 5px 5px; gap: 5px; }
+  .rail { padding: 3px 2px; gap: 3px; }
+  .ic-plane-hdr { width: 30px; height: 21px; }
+  .rail .slot { height: 30px; }
+  .brakes-row .slot { height: 29px; }
+  .sw { height: 11px; }
+  .dial-arc-stage { max-width: 232px; }
+  .brake-bar-svg { max-width: 196px; }
+  .tray { padding: 4px 6px; }
+  .pick { width: 38px; height: 38px; } .pick .die { width: 36px; }
+  .sq-pm, .sq-side { min-height: 38px; }
+}
+@media (max-height: 660px) {
+  .cockpit-ear, .cockpit-bridge, .u-slot::after { height: 38px; }
+  .trk-cell, .alt-cell { height: 14px; font-size: 10px; }
+  .trk-cell.now, .alt-cell.now { height: 19px; }
+  .alt-val { font-size: 10.5px; }
+  .dial-arc-stage { max-width: 210px; }
+  .rail .slot { height: 27px; }
+  .brakes-row .slot { height: 26px; }
+  .coffee-panel { margin-top: -20px; min-height: 58px; }
+  .cup-bank { grid-template-columns: repeat(2, 34px); grid-template-rows: 25px 25px; }
+  .cup-well-svg { width: 34px; height: 25px; }
+  .cup-slots { padding-top: 20px; }
+}
+/* 갤럭시 A34 전체 화면(412x892dp) 등 세로가 넉넉한 풀스크린 최적화 */
+@media (min-height: 820px) {
+  .game { gap: 7px; }
+  .trk-cell, .alt-cell { height: 23px; }
+  .trk-cell.now, .alt-cell.now { height: 30px; }
+  .cockpit-ear, .cockpit-bridge, .u-slot::after { height: 60px; }
+  .cockpit { padding: 10px 8px 9px; gap: 9px; }
+  .dial-arc-stage { max-width: 274px; }
+  .rail .slot { height: 39px; }
+  .brakes-row .slot { height: 37px; }
+  .tray { padding: 7px 8px; }
+  .pick { width: 46px; height: 46px; } .pick .die { width: 44px; }
+  .hand { grid-template-columns: repeat(4, 46px); gap: 8px; }
+  .sq-pm, .sq-side { min-height: 46px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }

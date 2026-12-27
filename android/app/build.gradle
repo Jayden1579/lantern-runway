@@ -1,0 +1,58 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'kr.yeobaek.lanternrunway'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'kr.yeobaek.lanternrunway'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+
+    testOptions {
+        unitTests.includeAndroidResources = true
+    }
+}
+
+tasks.register('syncWebAssets', Sync) {
+    from(rootProject.file('..')) {
+        include 'index.html'
+        include 'manifest*.webmanifest'
+        include 'css/**'
+        include 'js/**'
+        include 'icons/**'
+    }
+    into layout.projectDirectory.dir('src/main/assets/web')
+}
+
+tasks.named('preBuild').configure {
+    dependsOn('syncWebAssets')
+}
+
+dependencies {
+    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'androidx.webkit:webkit:1.12.1'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+}

@@ -19,6 +19,20 @@ const $ = (q, el = document) => el.querySelector(q);
 const app = $('#app');
 const sheet = $('#sheet');
 const params = new URLSearchParams(location.search);
+const nativeApp = typeof window !== 'undefined' && window.LanternApp ? window.LanternApp : null;
+const PUBLIC_URL = 'https://jayden1579.github.io/lantern-runway/';
+
+let updateState = { version: nativeApp ? String(nativeApp.getVersionName?.() || '') : '', busy: false, ready: '', message: '' };
+function syncUpdateState(raw) {
+  try {
+    const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (data && typeof data === 'object') updateState = { ...updateState, ...data };
+  } catch { /* ignore */ }
+  const box = $('#upd-box');
+  if (box) box.innerHTML = updateCardInner();
+}
+if (typeof window !== 'undefined') window.__onUpdateState = syncUpdateState;
+if (nativeApp?.getUpdateState) syncUpdateState(nativeApp.getUpdateState());
 
 // ── 로컬 저장소 (내 주사위는 서버로 보내지 않는다) ───────────
 const NS = `sr${params.get('dev') || ''}-`;
@@ -156,6 +170,7 @@ function home() {
         <p class="note">${t('noUrl')}</p>`}
       <button class="btn ${online ? 'ghost' : 'main'}" data-act="solo">${solo && solo.phase !== 'lobby' ? t('soloResume') : t('solo')}</button>
       <button class="btn ghost" data-act="rules">${t('howto')}</button>
+      ${nativeApp ? `<button class="btn ghost" data-act="settings">${t('settings')}${updateState.version ? ` · v${updateState.version}` : ''}</button>` : ''}
     </div>
     <p class="album">${count ? t('album', { n: count, of: LEVELS.length }) : t('albumEmpty')}</p>`;
 }
@@ -299,7 +314,13 @@ function paint() {
 }
 
 // ── 대기실 ───────────────────────────────────────────────────
-const inviteUrl = () => { const u = new URL(location.href); u.search = ''; u.hash = ''; u.searchParams.set('room', room.code); return u.href; };
+const inviteUrl = () => {
+  const base = nativeApp ? PUBLIC_URL : location.href;
+  const u = new URL(base);
+  u.search = ''; u.hash = '';
+  u.searchParams.set('room', room.code);
+  return u.href;
+};
 function lobby() {
   const mate = S.seats[other(seat)];
   const best = store.get('stars', {});
@@ -312,7 +333,7 @@ function lobby() {
     qr = `<div class="qr">${q.createSvgTag({ cellSize: 4, margin: 8, scalable: true })}</div>`;
   }
   app.innerHTML = `
-    <header class="bar"><button class="link" data-act="leave">← ${t('leave')}</button><select id="langsel" aria-label="${t('language')}">${LANGS.map(([id, name]) => `<option value="${id}" ${id === getLang() ? 'selected' : ''}>${name}</option>`).join('')}</select><button class="link" data-act="rules">${t('howto')}</button></header>
+    <header class="bar"><button class="link" data-act="leave">← ${t('leave')}</button><select id="langsel" aria-label="${t('language')}">${LANGS.map(([id, name]) => `<option value="${id}" ${id === getLang() ? 'selected' : ''}>${name}</option>`).join('')}</select>${nativeApp ? `<button class="link" data-act="settings">${t('settings')}</button>` : `<button class="link" data-act="rules">${t('howto')}</button>`}</header>
     ${room.solo ? `<h2>${t('solo')}</h2><p class="dim">${t('soloDesc')}</p>` : `
     <section class="invite ${mate ? 'small' : ''}">
       <div><span class="dim">${t('roomCode')}</span><strong class="code">${room.code}</strong>
@@ -683,8 +704,29 @@ function rules() {
     <button class="btn main wide" data-act="close">${t('close')}</button>`, 'full');
 }
 
+function updateCardInner() {
+  if (!nativeApp) return '';
+  const st = updateState;
+  const statusTxt = st.message || (st.ready ? t('updateReady', { v: st.ready }) : t('updateHint'));
+  const btnTxt = st.busy ? t('updateBusy') : st.ready ? t('updateInstall', { v: st.ready }) : t('updateCheck');
+  const act = st.ready ? 'installUpdate' : 'checkUpdate';
+  return `<div class="upd-hdr"><b>${t('appUpdate')}</b><span>v${st.version}</span></div>
+    <p class="upd-msg">${statusTxt}</p>
+    <button class="btn ${st.ready ? 'main' : ''} wide" data-act="${act}" ${st.busy ? 'disabled' : ''}>${btnTxt}</button>`;
+}
+
+function settingsSheet() {
+  if (nativeApp?.getUpdateState) syncUpdateState(nativeApp.getUpdateState());
+  openSheet(`<h2>${t('settings')}</h2>${langBar()}
+    ${nativeApp ? `<div class="upd-box" id="upd-box">${updateCardInner()}</div>` : ''}
+    <button class="btn wide" data-act="rules">${t('howto')}</button>
+    <button class="btn ghost wide" data-act="close">${t('close')}</button>`, 'mid');
+}
+
 function menu() {
+  if (nativeApp?.getUpdateState) syncUpdateState(nativeApp.getUpdateState());
   openSheet(`<h2>${room.solo ? t('solo') : t('roomTitle', { code: room.code })}</h2>${langBar()}
+    ${nativeApp ? `<div class="upd-box" id="upd-box">${updateCardInner()}</div>` : ''}
     <button class="btn wide" data-act="rules">${t('howto')}</button>
     <button class="btn wide" data-act="lobby">${t('endFlight')}</button>
     <button class="btn wide" data-act="leave">${t('leave')}</button>
@@ -704,6 +746,9 @@ const acts = {
   rejoin: () => enter(store.get('room')),
   solo: startSolo,
   rules,
+  settings: settingsSheet,
+  checkUpdate() { nativeApp?.checkUpdate?.(); },
+  installUpdate() { nativeApp?.installUpdate?.(); },
   leave,
   menu,
   close: closeSheet,
@@ -722,6 +767,7 @@ const acts = {
     const url = inviteUrl();
     const data = { title: t('title'), text: t('shareText', { code: room.code }), url };
     try {
+      if (nativeApp?.shareInvite) { nativeApp.shareInvite(data.title, data.text, data.url); return; }
       if (navigator.share) await navigator.share(data);
       else { await navigator.clipboard.writeText(url); toast(t('copied')); }
     } catch (e) { if (e.name !== 'AbortError') toast(t('tellCode', { code: room.code })); }

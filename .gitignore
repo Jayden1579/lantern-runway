@@ -1,2 +1,11 @@
-.claude/
+.DS_Store
 node_modules/
+release/
+*.apk
+*.p12
+*.jks
+*.dpapi
+android/.gradle/
+android/local.properties
+android/app/build/
+android/app/src/main/assets/web/
