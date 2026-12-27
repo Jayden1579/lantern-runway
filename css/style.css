@@ -115,6 +115,11 @@ svg { display: block; }
 .invite.small > div { display: flex; align-items: baseline; gap: 12px; }
 .code { display: block; font-size: 38px; line-height: 1.1; letter-spacing: .1em; -webkit-user-select: text; user-select: text; }
 .invite.small .code { font-size: 26px; }
+.lan-pill {
+  display: inline-block; padding: 2px 7px; border-radius: 99px; font-size: 11px; font-weight: 700;
+  background: #234d36; border: 1px solid #6bd692; color: #d8ffe4; margin-bottom: 3px;
+}
+.lan-addr { display: block; font-size: 11.5px; color: var(--soft); margin-bottom: 6px; word-break: break-all; }
 .qr { background: #fff; border-radius: 8px; overflow: hidden; } .qr svg { width: 100%; height: auto; }
 
 .seats { display: grid; grid-template-columns: 1fr 40px 1fr; align-items: center; gap: 4px; }

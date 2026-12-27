@@ -5,7 +5,7 @@ import {
 } from './engine.js';
 import { LEVELS, levelById } from './levels.js';
 import { botMove, botRerollIndices, rollDice } from './bot.js';
-import { net, online, CODE_RE } from './net.js';
+import { net, lanHost, lanClient, online, isLanClient, canHostLan, CODE_RE } from './net.js';
 import {
   DICT, t, msg, seatName, slotName, levelName, levelSub, abilityName, abilitySub,
   LANGS, getLang, setLang, guessLang,
@@ -163,11 +163,12 @@ function home() {
       ${online ? `
         ${last ? `<button class="btn main" data-act="rejoin">${t('rejoin', { code: last })}</button>` : ''}
         <button class="btn ${last ? '' : 'main'}" data-act="create">${t('create')}</button>
+        ${canHostLan ? `<button class="btn" data-act="createLan">${t('createLan')}</button>` : ''}
         <form class="join" data-form="join">
           <input name="code" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="${t('codePh')}" aria-label="${t('codeLabel')}">
           <button class="btn">${t('join')}</button>
         </form>` : `
-        <p class="note">${t('noUrl')}</p>`}
+        ${canHostLan ? `<button class="btn main" data-act="createLan">${t('createLan')}</button>` : `<p class="note">${t('noUrl')}</p>`}`}
       <button class="btn ${online ? 'ghost' : 'main'}" data-act="solo">${solo && solo.phase !== 'lobby' ? t('soloResume') : t('solo')}</button>
       <button class="btn ghost" data-act="rules">${t('howto')}</button>
       ${nativeApp ? `<button class="btn ghost" data-act="settings">${t('settings')}${updateState.version ? ` · v${updateState.version}` : ''}</button>` : ''}
@@ -176,15 +177,16 @@ function home() {
 }
 
 // ── 방 입장 / 퇴장 / 솔로 ────────────────────────────────────
-async function enter(code, forceSeat) {
+async function enter(code, forceSeat, lanOpts = null) {
   if (!CODE_RE.test(code)) { toast(t('badCode')); return; }
   app.className = 'wait'; app.innerHTML = `<p>${t('connecting', { code })}</p><button class="btn ghost" data-act="leave">${t('cancel')}</button>`;
   let first = true;
-  const token = { code, solo: false, conn: null };
+  const transport = lanOpts?.host ? lanHost : lanOpts?.client ? lanClient : net;
+  const token = { code, solo: false, conn: null, lanUrl: lanOpts?.url || '', lan: !!lanOpts };
   room = token;
   const alive = () => room === token;
   try {
-    const conn = await net.open(code, me, {
+    const conn = await transport.open(code, me, {
       state: (s) => {
         if (!alive()) return;
         if (!s || s.v !== 2) { if (first) { toast(t('noRoom')); leave(); } return; }
@@ -212,8 +214,10 @@ async function takeSeat() {
     if (!free) { fullRoom(); return; }
     if (!await send({ t: 'sit', seat: free, pid: me })) { if (room) fullRoom(); return; }
   }
-  store.set('room', room.code);
-  const u = new URL(location.href); u.searchParams.set('room', room.code); history.replaceState(null, '', u);
+  if (!room.lan) {
+    store.set('room', room.code);
+    const u = new URL(location.href); u.searchParams.set('room', room.code); history.replaceState(null, '', u);
+  }
   keepAwake();
   onState(S);
 }
@@ -315,6 +319,14 @@ function paint() {
 
 // ── 대기실 ───────────────────────────────────────────────────
 const inviteUrl = () => {
+  if (room?.lanUrl) return `${room.lanUrl}/?net=lan&room=${room.code}`;
+  if (room?.lan) {
+    const u = new URL(location.href);
+    u.search = ''; u.hash = '';
+    u.searchParams.set('net', 'lan');
+    u.searchParams.set('room', room.code);
+    return u.href;
+  }
   const base = nativeApp ? PUBLIC_URL : location.href;
   const u = new URL(base);
   u.search = ''; u.hash = '';
@@ -336,8 +348,12 @@ function lobby() {
     <header class="bar"><button class="link" data-act="leave">← ${t('leave')}</button><select id="langsel" aria-label="${t('language')}">${LANGS.map(([id, name]) => `<option value="${id}" ${id === getLang() ? 'selected' : ''}>${name}</option>`).join('')}</select>${nativeApp ? `<button class="link" data-act="settings">${t('settings')}</button>` : `<button class="link" data-act="rules">${t('howto')}</button>`}</header>
     ${room.solo ? `<h2>${t('solo')}</h2><p class="dim">${t('soloDesc')}</p>` : `
     <section class="invite ${mate ? 'small' : ''}">
-      <div><span class="dim">${t('roomCode')}</span><strong class="code">${room.code}</strong>
-      ${mate ? '' : `<button class="btn" data-act="share">${t('invite')}</button>`}</div>${qr}
+      <div>
+        ${room.lan ? `<span class="lan-pill">${t('lanBadge')}</span>` : `<span class="dim">${t('roomCode')}</span>`}
+        <strong class="code">${room.code}</strong>
+        ${room.lanUrl && !mate ? `<span class="lan-addr">${t('lanAddr', { addr: room.lanUrl.replace('http://', '') })}</span>` : ''}
+        ${mate ? '' : `<button class="btn" data-act="share">${t('invite')}</button>`}
+      </div>${qr}
     </section>`}
     <section class="seats">
       ${['cap', 'cop'].map((k) => {
@@ -743,6 +759,20 @@ const acts = {
       console.error(e); busy = false; toast(t('createFail')); home();
     }
   },
+  async createLan() {
+    if (busy || !canHostLan) return;
+    busy = true;
+    app.className = 'wait'; app.innerHTML = `<p>${t('creating')}</p>`;
+    try {
+      const info = await lanHost.create(me);
+      busy = false;
+      await enter(info.code, false, { host: true, url: info.url });
+    } catch (e) {
+      console.error(e); busy = false;
+      toast(e?.message === 'no_wifi' ? t('lanNoWifi') : t('lanFail'));
+      home();
+    }
+  },
   rejoin: () => enter(store.get('room')),
   solo: startSolo,
   rules,
@@ -851,4 +881,5 @@ document.addEventListener('submit', (e) => {
 // ── 시작 ─────────────────────────────────────────────────────
 home();
 const invited = (params.get('room') || '').toUpperCase();
-if (invited && online) enter(invited);
+if (invited && isLanClient) enter(invited, false, { client: true });
+else if (invited && online) enter(invited);

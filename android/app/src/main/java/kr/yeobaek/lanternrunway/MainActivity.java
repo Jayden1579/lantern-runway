@@ -15,12 +15,13 @@ import androidx.core.view.*;
 import androidx.webkit.WebViewAssetLoader;
 import org.json.JSONObject;
 
-public class MainActivity extends AppCompatActivity implements Updates.Listener {
+public class MainActivity extends AppCompatActivity implements Updates.Listener, LanServer.HostListener {
   private static final String BASE_ASSET_URL =
       "https://appassets.androidplatform.net/assets/web/index.html";
 
   private WebView webView;
   private Updates updates;
+  private LanServer lanServer;
   private int topCutoutPx = 0;
   private long lastBackMs = 0;
 
@@ -32,6 +33,7 @@ public class MainActivity extends AppCompatActivity implements Updates.Listener 
     getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
     updates = Updates.get(this);
+    lanServer = new LanServer(this, this);
 
     webView = new WebView(this);
     webView.setBackgroundColor(Color.parseColor("#181d25"));
@@ -109,6 +111,24 @@ public class MainActivity extends AppCompatActivity implements Updates.Listener 
   protected void onPause() {
     updates.pause(this);
     super.onPause();
+  }
+
+  @Override
+  protected void onDestroy() {
+    if (lanServer != null) lanServer.stop();
+    super.onDestroy();
+  }
+
+  @Override
+  public void onRoomChanged(String code, String stateJson, String presenceJson) {
+    runOnUiThread(() -> {
+      if (webView == null) return;
+      String js = "window.__onLanState && window.__onLanState("
+          + JSONObject.quote(code) + ","
+          + JSONObject.quote(stateJson) + ","
+          + JSONObject.quote(presenceJson) + ");";
+      webView.evaluateJavascript(js, null);
+    });
   }
 
   @Override
@@ -196,6 +216,50 @@ public class MainActivity extends AppCompatActivity implements Updates.Listener 
         send.putExtra(Intent.EXTRA_TEXT, text + "\n" + url);
         startActivity(Intent.createChooser(send, title));
       });
+    }
+
+    @JavascriptInterface
+    public String startLanServer() {
+      JSONObject res = new JSONObject();
+      try {
+        String ip = LanServer.findLocalIp();
+        if (ip == null) {
+          res.put("ok", false);
+          res.put("error", "no_wifi");
+          return res.toString();
+        }
+        int p = lanServer.start();
+        res.put("ok", true);
+        res.put("ip", ip);
+        res.put("port", p);
+        res.put("url", "http://" + ip + ":" + p);
+      } catch (Exception e) {
+        try {
+          res.put("ok", false);
+          res.put("error", "bind_fail");
+        } catch (Exception ignored) { }
+      }
+      return res.toString();
+    }
+
+    @JavascriptInterface
+    public void stopLanServer() {
+      lanServer.stop();
+    }
+
+    @JavascriptInterface
+    public void lanCreateRoom(String code, String stateJson, String pid) {
+      lanServer.createRoom(code, stateJson, pid);
+    }
+
+    @JavascriptInterface
+    public String lanGetSnapshot(String code, String pid) {
+      return lanServer.getRoomSnapshot(code, pid);
+    }
+
+    @JavascriptInterface
+    public boolean lanCommit(String code, int expectedRev, String nextStateJson, String pid) {
+      return lanServer.commitState(code, expectedRev, nextStateJson, pid);
     }
   }
 }
