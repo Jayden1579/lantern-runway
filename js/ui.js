@@ -4,7 +4,7 @@ import {
   GEAR, FLAPS, BRAKES, COFFEE_SLOTS, ROUNDS, DICE, MAX_COFFEE, ABILITIES,
 } from './engine.js';
 import { LEVELS, levelById } from './levels.js';
-import { botMove, botRerollIndices, rollDice } from './bot.js';
+import { botMove, botRerollIndices, botShouldReroll, botForesightDie, rollDice } from './bot.js';
 import { net, lanHost, lanClient, online, isLanClient, canHostLan, CODE_RE } from './net.js';
 import {
   DICT, t, msg, seatName, slotName, levelName, levelSub, abilityName, abilitySub,
@@ -266,6 +266,18 @@ function botStep() {
     const delay = rollingMask ? 1300 : 850;
     botTimer = setTimeout(() => {
       const dice = hand(b).map((v, i) => ({ v, die: i })).filter((d) => !S.used[b].includes(d.die));
+      if (S.foresightReady && S.used.cap.length + S.used.cop.length === 0) {
+        const fi = botForesightDie(S, b, dice);
+        if (fi >= 0) {
+          reroll(b, [fi]);
+          send({ t: 'foresight', seat: b });
+          return;
+        }
+      }
+      if (S.rerolls >= 1 && botShouldReroll(S, b, dice)) {
+        send({ t: 'rerollStart', seat: b });
+        return;
+      }
       const m = botMove(S, b, dice);
       if (m) send(m);
     }, delay);
